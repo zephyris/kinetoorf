@@ -29,7 +29,7 @@
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
     @media (max-width: 700px) { .grid2 { grid-template-columns: 1fr; } }
     label { display: block; font-weight: 600; font-size: 0.9rem; margin-bottom: 0.3rem; }
-    input[type="file"], select {
+    input[type="file"], input[type="text"], select {
       width: 100%; padding: 0.55rem; border: 1px solid var(--border); border-radius: 6px;
       background: #fbfcfe; font-size: 0.9rem;
     }
@@ -43,6 +43,14 @@
     .btn:disabled { opacity: 0.55; cursor: not-allowed; }
     .btn-secondary { background: #e8eef5; color: var(--ink); }
     .btn-secondary:hover:not(:disabled) { background: #d5e0ec; }
+    .btn-danger { background: #dc2626; color: #fff; }
+    .btn-danger:hover:not(:disabled) { background: #b91c1c; }
+    .spinner {
+      display: inline-block; width: 0.85rem; height: 0.85rem;
+      border: 2px solid rgba(3, 78, 123, 0.25); border-top-color: var(--accent-dark);
+      border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: -2px; margin-right: 0.35rem;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
     #log {
       background: #0f172a; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
       font-size: 0.82rem; padding: 0.9rem; border-radius: 7px; min-height: 110px; max-height: 240px;
@@ -102,12 +110,13 @@
           <input id="stopInput" type="text" value="TAA,TAG,TGA" />
           <div class="hint">Default: TAA,TAG,TGA. Use <code>TGA</code> for lineages such as <em>Blastocrithidia nonstop</em>.</div>
         </div>
-        <div style="display:flex; align-items:flex-end; gap:0.6rem;">
+        <div style="display:flex; align-items:flex-end; gap:0.6rem; flex-wrap:wrap;">
           <button id="runBtn" class="btn" disabled>Annotate Genome</button>
           <button id="demoBtn" class="btn btn-secondary" disabled>Load Demo Contig (25 kb)</button>
+          <button id="cancelBtn" class="btn btn-danger" style="display:none;">Cancel</button>
         </div>
       </div>
-      <div id="log">Initializing Pyodide WebAssembly + NumPy...</div>
+      <div id="log">Starting background Web Worker for Pyodide WebAssembly + NumPy...</div>
     </section>
 
     <section id="resultsCard" class="card" style="display:none;">
@@ -132,60 +141,130 @@
     </section>
   </main>
 
-  <script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
   <script>
-    let pyodide = null;
+    let worker = null;
     let lastGff = "", lastFaa = "", lastStem = "kinetoorf";
     let demoFastaText = null;
+    let timerHandle = null;
+    let runStartMs = 0;
 
     const logEl = document.getElementById("log");
     const statusEl = document.getElementById("pyStatus");
     const runBtn = document.getElementById("runBtn");
     const demoBtn = document.getElementById("demoBtn");
+    const cancelBtn = document.getElementById("cancelBtn");
 
     function appendLog(msg) {
-      logEl.textContent += "\n" + msg;
+      logEl.textContent += (logEl.textContent ? "\n" : "") + msg;
       logEl.scrollTop = logEl.scrollHeight;
     }
 
-    async function initPyodide() {
-      try {
-        pyodide = await loadPyodide();
-        appendLog("Pyodide loaded. Loading NumPy & micropip...");
-        await pyodide.loadPackage(["numpy", "micropip"]);
-        appendLog("Installing pure-Python kinetoorf wheel...");
-        await pyodide.runPythonAsync(`
-import micropip
-await micropip.install("./kinetoorf-1.0.0-py3-none-any.whl", deps=False)
-import kinetoorf
-print("kinetoorf", kinetoorf.__version__, "ready!")
-        `);
-        statusEl.textContent = "Ready (Pyodide + NumPy)";
-        statusEl.style.background = "#dcfce7";
-        statusEl.style.color = "#166534";
-        appendLog("kinetoorf ready! Select a FASTA file or click 'Load Demo Contig'.");
-        runBtn.disabled = false;
-        demoBtn.disabled = false;
-      } catch (err) {
-        statusEl.textContent = "Load Error";
-        appendLog("ERROR: " + err + "\nNote: Serve this folder via GitHub Pages or `python -m http.server` (not file://).");
+    function stopTimer() {
+      if (timerHandle !== null) {
+        clearInterval(timerHandle);
+        timerHandle = null;
       }
     }
 
-    demoBtn.addEventListener("click", async () => {
-      const code = `
-import numpy as np
-rng = np.random.default_rng(7)
-codons = ["GCG","GCC","CTG","CTC","AAG","GAG","GAC","TTC","ATC","CGC","AGC","ACC","GTG","GGC"]
-ig = list("ATATTTAAATCGCATATAATTTATATCGAT")
-parts = []
-for _ in range(25):
-    parts.append("".join(rng.choice(ig, size=240)) + "CAACAATG" + "".join(rng.choice(codons, size=240)) + "TGA")
-">demo_kinetoplastid_contig\\n" + "".join(parts) + "\\n"
-`;
-      demoFastaText = await pyodide.runPythonAsync(code);
-      lastStem = "demo_contig";
-      appendLog("Loaded synthetic 25 kb kinetoplastid demo contig (25 PTU genes). Click 'Annotate Genome'.");
+    function setBadgeReady() {
+      statusEl.textContent = "Ready (Web Worker)";
+      statusEl.style.background = "#dcfce7";
+      statusEl.style.color = "#166534";
+    }
+
+    function setBadgeRunning(elapsedSec) {
+      const m = Math.floor(elapsedSec / 60);
+      const s = String(elapsedSec % 60).padStart(2, "0");
+      statusEl.innerHTML = `<span class="spinner"></span>Running (${m}:${s})`;
+      statusEl.style.background = "#fef3c7";
+      statusEl.style.color = "#92400e";
+    }
+
+    function startWorker() {
+      if (worker) {
+        worker.terminate();
+        worker = null;
+      }
+      stopTimer();
+      runBtn.disabled = true;
+      demoBtn.disabled = true;
+      cancelBtn.style.display = "none";
+      statusEl.textContent = "Loading Python runtime...";
+      statusEl.style.background = "#e0f2fe";
+      statusEl.style.color = "#034e7b";
+
+      worker = new Worker("./worker.js");
+      worker.onmessage = (event) => {
+        const msg = event.data || {};
+        if (msg.type === "log") {
+          appendLog(msg.text);
+        } else if (msg.type === "ready") {
+          setBadgeReady();
+          appendLog(`kinetoorf ${msg.version} ready (running in background Web Worker). Select a FASTA file or click 'Load Demo Contig'.`);
+          runBtn.disabled = false;
+          demoBtn.disabled = false;
+        } else if (msg.type === "demo_ready") {
+          demoFastaText = msg.fasta;
+          lastStem = "demo_contig";
+          demoBtn.disabled = false;
+          appendLog("Loaded synthetic 25 kb kinetoplastid demo contig (25 PTU genes). Click 'Annotate Genome'.");
+        } else if (msg.type === "done") {
+          stopTimer();
+          setBadgeReady();
+          cancelBtn.style.display = "none";
+          runBtn.disabled = false;
+          demoBtn.disabled = false;
+
+          const data = msg.data;
+          lastGff = data.gff;
+          lastFaa = data.faa;
+
+          appendLog(`Completed in ${data.runtime_sec}s! Predicted ${data.n_genes} genes across ${data.genome_kb} kb (${data.gc_pct}% GC).`);
+          document.getElementById("statsGrid").innerHTML = `
+            <div class="stat-box"><div class="stat-val">${data.n_genes.toLocaleString()}</div><div class="stat-lbl">Predicted ORFs</div></div>
+            <div class="stat-box"><div class="stat-val">${data.med_len.toLocaleString()} nt</div><div class="stat-lbl">Median CDS Length</div></div>
+            <div class="stat-box"><div class="stat-val">${data.pct_hi_gene}%</div><div class="stat-lbl">High-Conf Genes (P≥0.9)</div></div>
+            <div class="stat-box"><div class="stat-val">${data.runtime_sec} s</div><div class="stat-lbl">Browser Runtime</div></div>
+          `;
+          document.getElementById("previewBody").innerHTML = data.preview.map(r => `
+            <tr>
+              <td>${r.id}</td><td>${r.chrom}</td><td>${r.start.toLocaleString()}–${r.end.toLocaleString()}</td>
+              <td>${r.strand}</td><td>${r.len.toLocaleString()}</td>
+              <td>${r.gp ?? "–"}</td><td>${r.sp ?? "–"}</td><td>${r.alts}</td>
+            </tr>
+          `).join("");
+          document.getElementById("resultsCard").style.display = "block";
+        } else if (msg.type === "error") {
+          stopTimer();
+          cancelBtn.style.display = "none";
+          statusEl.textContent = "Error";
+          statusEl.style.background = "#fee2e2";
+          statusEl.style.color = "#991b1b";
+          appendLog("ERROR: " + msg.message + "\nNote: Serve this folder via GitHub Pages or `python -m http.server` (not file://).");
+          runBtn.disabled = false;
+          demoBtn.disabled = false;
+        }
+      };
+      worker.onerror = (err) => {
+        stopTimer();
+        cancelBtn.style.display = "none";
+        statusEl.textContent = "Worker Error";
+        statusEl.style.background = "#fee2e2";
+        statusEl.style.color = "#991b1b";
+        appendLog("Worker error: " + (err.message || err));
+      };
+      worker.postMessage({ type: "init" });
+    }
+
+    demoBtn.addEventListener("click", () => {
+      if (!worker) return;
+      demoBtn.disabled = true;
+      worker.postMessage({ type: "demo" });
+    });
+
+    cancelBtn.addEventListener("click", () => {
+      logEl.textContent = "Cancelled. Restarting background Web Worker...";
+      startWorker();
     });
 
     runBtn.addEventListener("click", async () => {
@@ -195,82 +274,30 @@ for _ in range(25):
         return;
       }
       runBtn.disabled = true;
-      logEl.textContent = "Running GHMM (self-training GHMM + Forward-Backward posteriors)...";
+      demoBtn.disabled = true;
+      cancelBtn.style.display = "inline-block";
+      document.getElementById("resultsCard").style.display = "none";
+      logEl.textContent = "Running GHMM in background Web Worker (UI stays responsive)...";
+      runStartMs = Date.now();
+      setBadgeRunning(0);
+      timerHandle = setInterval(() => {
+        setBadgeRunning(Math.floor((Date.now() - runStartMs) / 1000));
+      }, 1000);
 
       try {
         const faText = faFile ? await faFile.text() : demoFastaText;
         lastStem = faFile ? faFile.name.replace(/\.(fa|fasta|fna)$/i, "") : "demo_contig";
-        pyodide.FS.writeFile("/input.fasta", faText);
-
         const sqFile = document.getElementById("slapInput").files[0];
-        let sqArg = "None";
-        if (sqFile) {
-          pyodide.FS.writeFile("/slapquant.gff3", await sqFile.text());
-          sqArg = '"/slapquant.gff3"';
-        }
+        const sqText = sqFile ? await sqFile.text() : null;
         const stops = document.getElementById("stopInput").value.trim() || "TAA,TAG,TGA";
-
-        const jsonOut = await pyodide.runPythonAsync(`
-import json, numpy as np
-from pathlib import Path
-from kinetoorf import annotate_genome
-
-res = annotate_genome(
-    "/input.fasta",
-    output_gff="/output.gff3",
-    slapquant_gff=${sqArg},
-    mode="ghmm",
-    stop_codons="${stops}",
-    output_proteins="/proteins.faa",
-    verbose=False,
-)
-preds = res.predictions
-med_len = int(np.median([p.end - p.start for p in preds])) if preds else 0
-hi_g = sum(1 for p in preds if p.gene_posterior is not None and p.gene_posterior >= 0.90)
-amb_s = sum(1 for p in preds if p.start_posterior is not None and p.start_posterior < 0.80)
-preview = []
-for idx, p in enumerate(preds[:20], 1):
-    alts = ", ".join(f"{a.start_pos+1} ({100*a.prob:.0f}%)" for a in p.start_alternatives[:3] if a.prob >= 0.02)
-    preview.append({
-        "id": f"KINETOORF_{idx:06d}", "chrom": p.chrom, "start": p.start+1, "end": p.end,
-        "strand": p.strand, "len": p.end - p.start,
-        "gp": round(p.gene_posterior, 3) if p.gene_posterior is not None else None,
-        "sp": round(p.start_posterior, 3) if p.start_posterior is not None else None,
-        "alts": alts or "Single start",
-    })
-json.dumps({
-    "n_genes": len(preds), "genome_kb": round(res.genome_bp / 1000, 1),
-    "gc_pct": res.gc_pct, "med_len": med_len, "runtime_sec": res.runtime_sec,
-    "pct_hi_gene": round(100 * hi_g / max(len(preds), 1), 1),
-    "pct_amb_start": round(100 * amb_s / max(len(preds), 1), 1),
-    "gff": Path("/output.gff3").read_text(),
-    "faa": Path("/proteins.faa").read_text(),
-    "preview": preview,
-})
-        `);
-        const data = JSON.parse(jsonOut);
-        lastGff = data.gff;
-        lastFaa = data.faa;
-
-        appendLog(`Completed in ${data.runtime_sec}s! Predicted ${data.n_genes} genes across ${data.genome_kb} kb (${data.gc_pct}% GC).`);
-        document.getElementById("statsGrid").innerHTML = `
-          <div class="stat-box"><div class="stat-val">${data.n_genes.toLocaleString()}</div><div class="stat-lbl">Predicted ORFs</div></div>
-          <div class="stat-box"><div class="stat-val">${data.med_len.toLocaleString()} nt</div><div class="stat-lbl">Median CDS Length</div></div>
-          <div class="stat-box"><div class="stat-val">${data.pct_hi_gene}%</div><div class="stat-lbl">High-Conf Genes (P≥0.9)</div></div>
-          <div class="stat-box"><div class="stat-val">${data.runtime_sec} s</div><div class="stat-lbl">Browser Runtime</div></div>
-        `;
-        document.getElementById("previewBody").innerHTML = data.preview.map(r => `
-          <tr>
-            <td>${r.id}</td><td>${r.chrom}</td><td>${r.start.toLocaleString()}–${r.end.toLocaleString()}</td>
-            <td>${r.strand}</td><td>${r.len.toLocaleString()}</td>
-            <td>${r.gp ?? "–"}</td><td>${r.sp ?? "–"}</td><td>${r.alts}</td>
-          </tr>
-        `).join("");
-        document.getElementById("resultsCard").style.display = "block";
+        worker.postMessage({ type: "run", faText, sqText, stops });
       } catch (err) {
-        appendLog("ERROR during annotation: " + err);
-      } finally {
+        stopTimer();
+        cancelBtn.style.display = "none";
+        setBadgeReady();
         runBtn.disabled = false;
+        demoBtn.disabled = false;
+        appendLog("ERROR reading input file: " + err);
       }
     });
 
@@ -284,7 +311,7 @@ json.dumps({
     document.getElementById("dlGffBtn").addEventListener("click", () => downloadText(lastGff, `${lastStem}.kinetoorf.gff3`));
     document.getElementById("dlFaaBtn").addEventListener("click", () => downloadText(lastFaa, `${lastStem}.kinetoorf.faa`));
 
-    initPyodide();
+    startWorker();
   </script>
 </body>
 </html>
