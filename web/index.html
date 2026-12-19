@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>kinetoorf — Browser-Based Kinetoplastid Gene Annotator (Pyodide)</title>
+  <style>
+    :root {
+      --bg: #f6f8fb; --card: #ffffff; --ink: #1e293b; --muted: #5b6b82;
+      --accent: #0570b0; --accent-dark: #034e7b; --border: #dce3ec; --ok: #1b7f4b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg); color: var(--ink); line-height: 1.5;
+    }
+    header {
+      background: linear-gradient(135deg, #034e7b 0%, #0570b0 100%);
+      color: #fff; padding: 1.8rem 1.5rem; text-align: center;
+    }
+    header h1 { margin: 0 0 0.35rem; font-size: 1.8rem; letter-spacing: -0.02em; }
+    header p { margin: 0; opacity: 0.92; max-width: 720px; margin-inline: auto; font-size: 0.97rem; }
+    main { max-width: 960px; margin: 1.5rem auto 3rem; padding: 0 1rem; display: grid; gap: 1.25rem; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+      padding: 1.25rem 1.5rem; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .card h2 { margin: 0 0 0.75rem; font-size: 1.15rem; color: var(--accent-dark); }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+    @media (max-width: 700px) { .grid2 { grid-template-columns: 1fr; } }
+    label { display: block; font-weight: 600; font-size: 0.9rem; margin-bottom: 0.3rem; }
+    input[type="file"], select {
+      width: 100%; padding: 0.55rem; border: 1px solid var(--border); border-radius: 6px;
+      background: #fbfcfe; font-size: 0.9rem;
+    }
+    .hint { font-size: 0.82rem; color: var(--muted); margin-top: 0.25rem; }
+    .btn {
+      display: inline-block; padding: 0.65rem 1.35rem; border: none; border-radius: 7px;
+      background: var(--accent); color: #fff; font-weight: 600; font-size: 0.95rem;
+      cursor: pointer; transition: background 0.15s;
+    }
+    .btn:hover:not(:disabled) { background: var(--accent-dark); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-secondary { background: #e8eef5; color: var(--ink); }
+    .btn-secondary:hover:not(:disabled) { background: #d5e0ec; }
+    #log {
+      background: #0f172a; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.82rem; padding: 0.9rem; border-radius: 7px; min-height: 110px; max-height: 240px;
+      overflow-y: auto; white-space: pre-wrap; margin-top: 0.8rem;
+    }
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.75rem; margin-bottom: 1rem; }
+    @media (max-width: 700px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+    .stat-box {
+      background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 0.7rem; text-align: center;
+    }
+    .stat-val { font-size: 1.3rem; font-weight: 700; color: var(--accent-dark); }
+    .stat-lbl { font-size: 0.78rem; color: var(--muted); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; margin-top: 0.5rem; }
+    th, td { text-align: left; padding: 0.42rem 0.55rem; border-bottom: 1px solid var(--border); }
+    th { background: #f1f5f9; font-weight: 600; }
+    .badge {
+      display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px;
+      font-size: 0.75rem; font-weight: 600; background: #e0f2fe; color: var(--accent-dark);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>kinetoorf — Client-Side Kinetoplastid Gene Annotator</h1>
+    <p>
+      Self-training Generalized HMM (GHMM) running 100% locally in your browser via WebAssembly (Pyodide + NumPy).
+      No installation, no server upload — your genome FASTA never leaves your computer.
+    </p>
+    <p style="margin-top:0.65rem; font-size:0.88rem;">
+      Need deep-learning <strong>UNet / Hybrid</strong> SLAS &amp; PAS cumulative probability curves on a free GPU?
+      <a href="https://colab.research.google.com/github/zephyris/kinetoorf/blob/main/notebooks/kinetoorf_colab.ipynb"
+         target="_blank" rel="noopener"
+         style="color:#fde68a; font-weight:700; text-decoration:underline; margin-left:0.3rem;">
+        Open Interactive GPU Notebook in Google Colab ↗
+      </a>
+    </p>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>1. Input Sequence &amp; Options <span id="pyStatus" class="badge">Loading Python runtime...</span></h2>
+      <div class="grid2">
+        <div>
+          <label for="fastaInput">Genome or Contig FASTA (.fa, .fasta)</label>
+          <input id="fastaInput" type="file" accept=".fa,.fasta,.fna,.txt" />
+          <div class="hint">Tip: ~1 Mb chromosome takes ~7–10 s; full 32 Mb genome takes ~6–7 min in browser.</div>
+        </div>
+        <div>
+          <label for="slapInput">Optional slapquant GFF3 (SLAS / PAS sites)</label>
+          <input id="slapInput" type="file" accept=".gff,.gff3" />
+          <div class="hint">Refines start codons and prints nearest SLAS/PAS coordinates.</div>
+        </div>
+      </div>
+      <div class="grid2" style="margin-top: 0.9rem;">
+        <div>
+          <label for="stopInput">Stop Codons (comma-separated)</label>
+          <input id="stopInput" type="text" value="TAA,TAG,TGA" />
+          <div class="hint">Default: TAA,TAG,TGA. Use <code>TGA</code> for lineages such as <em>Blastocrithidia nonstop</em>.</div>
+        </div>
+        <div style="display:flex; align-items:flex-end; gap:0.6rem;">
+          <button id="runBtn" class="btn" disabled>Annotate Genome</button>
+          <button id="demoBtn" class="btn btn-secondary" disabled>Load Demo Contig (25 kb)</button>
+        </div>
+      </div>
+      <div id="log">Initializing Pyodide WebAssembly + NumPy...</div>
+    </section>
+
+    <section id="resultsCard" class="card" style="display:none;">
+      <h2>2. Annotation Results</h2>
+      <div class="stats" id="statsGrid"></div>
+      <div style="display:flex; gap:0.75rem; flex-wrap:wrap; margin-bottom:1rem;">
+        <button id="dlGffBtn" class="btn">Download GFF3 (IGV / Artemis ready)</button>
+        <button id="dlFaaBtn" class="btn btn-secondary">Download Proteins (.faa)</button>
+      </div>
+      <h3 style="margin:0.5rem 0; font-size:0.98rem;">Preview (First 20 Predicted Genes)</h3>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Gene ID</th><th>Contig</th><th>Start–End</th><th>Strand</th>
+              <th>CDS (nt)</th><th>P(gene)</th><th>P(start)</th><th>Alt Starts (5'→3' CDF)</th>
+            </tr>
+          </thead>
+          <tbody id="previewBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+  <script>
+    let pyodide = null;
+    let lastGff = "", lastFaa = "", lastStem = "kinetoorf";
+    let demoFastaText = null;
+
+    const logEl = document.getElementById("log");
+    const statusEl = document.getElementById("pyStatus");
+    const runBtn = document.getElementById("runBtn");
+    const demoBtn = document.getElementById("demoBtn");
+
+    function appendLog(msg) {
+      logEl.textContent += "\n" + msg;
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    async function initPyodide() {
+      try {
+        pyodide = await loadPyodide();
+        appendLog("Pyodide loaded. Loading NumPy & micropip...");
+        await pyodide.loadPackage(["numpy", "micropip"]);
+        appendLog("Installing pure-Python kinetoorf wheel...");
+        await pyodide.runPythonAsync(`
+import micropip
+await micropip.install("./kinetoorf-1.0.0-py3-none-any.whl", deps=False)
+import kinetoorf
+print("kinetoorf", kinetoorf.__version__, "ready!")
+        `);
+        statusEl.textContent = "Ready (Pyodide + NumPy)";
+        statusEl.style.background = "#dcfce7";
+        statusEl.style.color = "#166534";
+        appendLog("kinetoorf ready! Select a FASTA file or click 'Load Demo Contig'.");
+        runBtn.disabled = false;
+        demoBtn.disabled = false;
+      } catch (err) {
+        statusEl.textContent = "Load Error";
+        appendLog("ERROR: " + err + "\nNote: Serve this folder via GitHub Pages or `python -m http.server` (not file://).");
+      }
+    }
+
+    demoBtn.addEventListener("click", async () => {
+      const code = `
+import numpy as np
+rng = np.random.default_rng(7)
+codons = ["GCG","GCC","CTG","CTC","AAG","GAG","GAC","TTC","ATC","CGC","AGC","ACC","GTG","GGC"]
+ig = list("ATATTTAAATCGCATATAATTTATATCGAT")
+parts = []
+for _ in range(25):
+    parts.append("".join(rng.choice(ig, size=240)) + "CAACAATG" + "".join(rng.choice(codons, size=240)) + "TGA")
+">demo_kinetoplastid_contig\\n" + "".join(parts) + "\\n"
+`;
+      demoFastaText = await pyodide.runPythonAsync(code);
+      lastStem = "demo_contig";
+      appendLog("Loaded synthetic 25 kb kinetoplastid demo contig (25 PTU genes). Click 'Annotate Genome'.");
+    });
+
+    runBtn.addEventListener("click", async () => {
+      const faFile = document.getElementById("fastaInput").files[0];
+      if (!faFile && !demoFastaText) {
+        alert("Please select a FASTA file or load the demo contig first.");
+        return;
+      }
+      runBtn.disabled = true;
+      logEl.textContent = "Running GHMM (self-training GHMM + Forward-Backward posteriors)...";
+
+      try {
+        const faText = faFile ? await faFile.text() : demoFastaText;
+        lastStem = faFile ? faFile.name.replace(/\.(fa|fasta|fna)$/i, "") : "demo_contig";
+        pyodide.FS.writeFile("/input.fasta", faText);
+
+        const sqFile = document.getElementById("slapInput").files[0];
+        let sqArg = "None";
+        if (sqFile) {
+          pyodide.FS.writeFile("/slapquant.gff3", await sqFile.text());
+          sqArg = '"/slapquant.gff3"';
+        }
+        const stops = document.getElementById("stopInput").value.trim() || "TAA,TAG,TGA";
+
+        const jsonOut = await pyodide.runPythonAsync(`
+import json, numpy as np
+from pathlib import Path
+from kinetoorf import annotate_genome
+
+res = annotate_genome(
+    "/input.fasta",
+    output_gff="/output.gff3",
+    slapquant_gff=${sqArg},
+    mode="ghmm",
+    stop_codons="${stops}",
+    output_proteins="/proteins.faa",
+    verbose=False,
+)
+preds = res.predictions
+med_len = int(np.median([p.end - p.start for p in preds])) if preds else 0
+hi_g = sum(1 for p in preds if p.gene_posterior is not None and p.gene_posterior >= 0.90)
+amb_s = sum(1 for p in preds if p.start_posterior is not None and p.start_posterior < 0.80)
+preview = []
+for idx, p in enumerate(preds[:20], 1):
+    alts = ", ".join(f"{a.start_pos+1} ({100*a.prob:.0f}%)" for a in p.start_alternatives[:3] if a.prob >= 0.02)
+    preview.append({
+        "id": f"KINETOORF_{idx:06d}", "chrom": p.chrom, "start": p.start+1, "end": p.end,
+        "strand": p.strand, "len": p.end - p.start,
+        "gp": round(p.gene_posterior, 3) if p.gene_posterior is not None else None,
+        "sp": round(p.start_posterior, 3) if p.start_posterior is not None else None,
+        "alts": alts or "Single start",
+    })
+json.dumps({
+    "n_genes": len(preds), "genome_kb": round(res.genome_bp / 1000, 1),
+    "gc_pct": res.gc_pct, "med_len": med_len, "runtime_sec": res.runtime_sec,
+    "pct_hi_gene": round(100 * hi_g / max(len(preds), 1), 1),
+    "pct_amb_start": round(100 * amb_s / max(len(preds), 1), 1),
+    "gff": Path("/output.gff3").read_text(),
+    "faa": Path("/proteins.faa").read_text(),
+    "preview": preview,
+})
+        `);
+        const data = JSON.parse(jsonOut);
+        lastGff = data.gff;
+        lastFaa = data.faa;
+
+        appendLog(`Completed in ${data.runtime_sec}s! Predicted ${data.n_genes} genes across ${data.genome_kb} kb (${data.gc_pct}% GC).`);
+        document.getElementById("statsGrid").innerHTML = `
+          <div class="stat-box"><div class="stat-val">${data.n_genes.toLocaleString()}</div><div class="stat-lbl">Predicted ORFs</div></div>
+          <div class="stat-box"><div class="stat-val">${data.med_len.toLocaleString()} nt</div><div class="stat-lbl">Median CDS Length</div></div>
+          <div class="stat-box"><div class="stat-val">${data.pct_hi_gene}%</div><div class="stat-lbl">High-Conf Genes (P≥0.9)</div></div>
+          <div class="stat-box"><div class="stat-val">${data.runtime_sec} s</div><div class="stat-lbl">Browser Runtime</div></div>
+        `;
+        document.getElementById("previewBody").innerHTML = data.preview.map(r => `
+          <tr>
+            <td>${r.id}</td><td>${r.chrom}</td><td>${r.start.toLocaleString()}–${r.end.toLocaleString()}</td>
+            <td>${r.strand}</td><td>${r.len.toLocaleString()}</td>
+            <td>${r.gp ?? "–"}</td><td>${r.sp ?? "–"}</td><td>${r.alts}</td>
+          </tr>
+        `).join("");
+        document.getElementById("resultsCard").style.display = "block";
+      } catch (err) {
+        appendLog("ERROR during annotation: " + err);
+      } finally {
+        runBtn.disabled = false;
+      }
+    });
+
+    function downloadText(text, filename) {
+      const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = filename; a.click();
+      URL.revokeObjectURL(url);
+    }
+    document.getElementById("dlGffBtn").addEventListener("click", () => downloadText(lastGff, `${lastStem}.kinetoorf.gff3`));
+    document.getElementById("dlFaaBtn").addEventListener("click", () => downloadText(lastFaa, `${lastStem}.kinetoorf.faa`));
+
+    initPyodide();
+  </script>
+</body>
+</html>

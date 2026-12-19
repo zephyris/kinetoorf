@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kinetoorf"
+version = "1.0.0"
+description = "Probabilistic gene annotation and mRNA boundary prediction for kinetoplastid genomes"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+fast = [
+    "numba>=0.59",
+]
+neural = [
+    "torch>=2.1",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+kinetoorf = "kinetoorf.cli:main"
+kinetoorf-train = "kinetoorf.neural.train:main"
+
+[project.urls]
+Homepage = "https://github.com/zephyris/kinetoorf"
+Repository = "https://github.com/zephyris/kinetoorf"
+"Web App" = "https://zephyris.github.io/kinetoorf/"
+Development = "https://github.com/zephyris/kinetoorf_development"
+
+[tool.setuptools.packages.find]
+where = ["src"]
