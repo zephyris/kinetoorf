@@ -153,7 +153,7 @@ def build_genome_tracks(
         seg[:, n_mask] = SEG_IGNORE
         smask[:, n_mask] = 0
 
-        # Mask pseudogenes & ncRNAs as Tier 3 ignore
+        # Mask pseudogenes & ncRNAs (ignore during training)
         for pg in pg_by_chrom.get(chrom, ()):
             s0, e0 = max(0, pg.start), min(L, pg.end)
             seg[:, s0:e0] = SEG_IGNORE
@@ -242,7 +242,7 @@ def build_genome_tracks(
                 smask[st_i, p.pos] |= 2
                 pu[st_i, p.pos] = min(65535, int(pu[st_i, p.pos]) + int(p.usage))
 
-        # Tier 3b: Orphan-transcript masking (Positive-Unlabeled hygiene).
+        # Orphan-transcript masking (Positive-Unlabeled hygiene).
         # Mask unannotated same-strand spans bracketed by strong orphan SLAS -> PAS pairs
         # (or strong orphan SLAS in sparse-PAS genomes) as SEG_IGNORE = -1, while keeping
         # EV_SLAS/EV_PAS and raw usage supervision active.

@@ -150,7 +150,7 @@ def logits_to_viterbi_inputs(
 
     `llr_scale` calibrates sharp per-base neural log-odds (~+4/bp) down to the same
     scale as discrete Start-event logits and slapquant boundary evidence (~+0.4/bp).
-    `tis_offset` shifts raw Start-event logits (e.g., 0.0 for calibrated v2, 1.5 for v1).
+    `tis_offset` shifts raw Start-event logits onto the decoder score scale (default 0.5).
     """
     L = seg_logits.shape[-1]
     m = np.max(seg_logits, axis=1, keepdims=True)
