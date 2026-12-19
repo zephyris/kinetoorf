@@ -8,8 +8,8 @@ Probabilistic gene annotation and mRNA boundary prediction for kinetoplastid gen
 
 ## Quickest ways to run
 
-- **In your web browser (no install, data stays local):** Use the static WebAssembly app (`web/index.html` / GitHub Pages) to annotate a genome in GHMM mode (~6.6 min for a 32 Mb genome).
-- **On a free GPU (Google Colab):** Open [`notebooks/kinetoorf_colab.ipynb`](notebooks/kinetoorf_colab.ipynb) for UNet/Hybrid annotation and interactive SLAS/PAS/start-codon plots.
+- **In your web browser (no install, data stays local):** Open the **[kinetoorf Web App](https://zephyris.github.io/kinetoorf/)** (WebAssembly / Pyodide) to annotate a genome in GHMM mode (~6.6 min for a 32 Mb genome).
+- **On a free GPU (Google Colab):** Open **[kinetoorf in Google Colab](https://colab.research.google.com/github/zephyris/kinetoorf/blob/main/notebooks/kinetoorf_colab.ipynb)** ([`notebooks/kinetoorf_colab.ipynb`](notebooks/kinetoorf_colab.ipynb)) for UNet/Hybrid annotation and interactive SLAS/PAS/start-codon plots.
 - **On your computer (command line):** Install with `pip` as shown below.
 
 ---
