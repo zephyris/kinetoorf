@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>kinetoorf — Browser-Based Kinetoplastid Gene Annotator (Pyodide)</title>
+  <title>kinetoorf — Browser-Based Kinetoplastid Gene Annotator</title>
   <style>
     :root {
       --bg: #f6f8fb; --card: #ffffff; --ink: #1e293b; --muted: #5b6b82;
@@ -19,15 +19,16 @@
       color: #fff; padding: 1.8rem 1.5rem; text-align: center;
     }
     header h1 { margin: 0 0 0.35rem; font-size: 1.8rem; letter-spacing: -0.02em; }
-    header p { margin: 0; opacity: 0.92; max-width: 720px; margin-inline: auto; font-size: 0.97rem; }
-    main { max-width: 960px; margin: 1.5rem auto 3rem; padding: 0 1rem; display: grid; gap: 1.25rem; }
+    header p { margin: 0; opacity: 0.92; max-width: 760px; margin-inline: auto; font-size: 0.97rem; }
+    main { max-width: 980px; margin: 1.5rem auto 3rem; padding: 0 1rem; display: grid; gap: 1.25rem; }
     .card {
       background: var(--card); border: 1px solid var(--border); border-radius: 10px;
       padding: 1.25rem 1.5rem; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
     }
     .card h2 { margin: 0 0 0.75rem; font-size: 1.15rem; color: var(--accent-dark); }
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
-    @media (max-width: 700px) { .grid2 { grid-template-columns: 1fr; } }
+    .grid3 { display: grid; grid-template-columns: 1.2fr 0.8fr 1fr; gap: 1rem; }
+    @media (max-width: 760px) { .grid2, .grid3 { grid-template-columns: 1fr; } }
     label { display: block; font-weight: 600; font-size: 0.9rem; margin-bottom: 0.3rem; }
     input[type="file"], input[type="text"], select {
       width: 100%; padding: 0.55rem; border: 1px solid var(--border); border-radius: 6px;
@@ -51,6 +52,17 @@
       border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: -2px; margin-right: 0.35rem;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
+    .onnx-box {
+      margin-top: 0.9rem; padding: 0.8rem 1rem; border-radius: 8px;
+      background: #f0f9ff; border: 1px solid #bae6fd;
+    }
+    .prog-wrap {
+      display: none; margin-top: 0.8rem; background: #e2e8f0; border-radius: 999px; height: 10px; overflow: hidden;
+    }
+    .prog-bar {
+      height: 100%; width: 0%; background: linear-gradient(90deg, #0570b0, #0284c7); transition: width 0.2s;
+    }
+    .prog-lbl { font-size: 0.8rem; color: var(--muted); margin-top: 0.25rem; display: none; }
     #log {
       background: #0f172a; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
       font-size: 0.82rem; padding: 0.9rem; border-radius: 7px; min-height: 110px; max-height: 240px;
@@ -70,17 +82,20 @@
       display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px;
       font-size: 0.75rem; font-weight: 600; background: #e0f2fe; color: var(--accent-dark);
     }
+    .locus-canvas {
+      width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; margin-top: 0.65rem; background: #fff;
+    }
   </style>
 </head>
 <body>
   <header>
     <h1>kinetoorf — Client-Side Kinetoplastid Gene Annotator</h1>
     <p>
-      Self-training Generalized HMM (GHMM) running 100% locally in your browser via WebAssembly (Pyodide + NumPy).
+      Runs 100% locally in your browser via WebAssembly (Pyodide GHMM) and optional WebGPU (ONNX Runtime Web UNet / Hybrid).
       No installation, no server upload — your genome FASTA never leaves your computer.
     </p>
     <p style="margin-top:0.65rem; font-size:0.88rem;">
-      Need deep-learning <strong>UNet / Hybrid</strong> SLAS &amp; PAS cumulative probability curves on a free GPU?
+      For large multi-genome runs on a free cloud GPU:
       <a href="https://colab.research.google.com/github/zephyris/kinetoorf/blob/main/notebooks/kinetoorf_colab.ipynb"
          target="_blank" rel="noopener"
          style="color:#fde68a; font-weight:700; text-decoration:underline; margin-left:0.3rem;">
@@ -96,7 +111,7 @@
         <div>
           <label for="fastaInput">Genome or Contig FASTA (.fa, .fasta)</label>
           <input id="fastaInput" type="file" accept=".fa,.fasta,.fna,.txt" />
-          <div class="hint">Tip: ~1 Mb chromosome takes ~7–10 s; full 32 Mb genome takes ~6–7 min in browser.</div>
+          <div class="hint">GHMM: ~6–7 min for 32 Mb (CPU). UNet/Hybrid (WebGPU): ~20 min for 32 Mb, ~0.5 s per locus.</div>
         </div>
         <div>
           <label for="slapInput">Optional slapquant GFF3 (SLAS / PAS sites)</label>
@@ -104,18 +119,50 @@
           <div class="hint">Refines start codons and prints nearest SLAS/PAS coordinates.</div>
         </div>
       </div>
-      <div class="grid2" style="margin-top: 0.9rem;">
+
+      <div class="grid3" style="margin-top: 0.9rem;">
         <div>
-          <label for="stopInput">Stop Codons (comma-separated)</label>
+          <label for="modeSel">Annotation Mode</label>
+          <select id="modeSel">
+            <option value="ghmm" selected>GHMM (fast, CPU WebAssembly — no extra download)</option>
+            <option value="hybrid">Hybrid (GHMM + ONNX UNet — best overall accuracy)</option>
+            <option value="neural">UNet (ONNX WebGPU/WASM — ab initio SLAS/PAS)</option>
+          </select>
+        </div>
+        <div>
+          <label for="stopInput">Stop Codons</label>
           <input id="stopInput" type="text" value="TAA,TAG,TGA" />
-          <div class="hint">Default: TAA,TAG,TGA. Use <code>TGA</code> for lineages such as <em>Blastocrithidia nonstop</em>.</div>
+          <div class="hint">e.g. <code>TGA</code> for <em>B. nonstop</em></div>
         </div>
         <div style="display:flex; align-items:flex-end; gap:0.6rem; flex-wrap:wrap;">
           <button id="runBtn" class="btn" disabled>Annotate Genome</button>
-          <button id="demoBtn" class="btn btn-secondary" disabled>Load Demo Contig (25 kb)</button>
+          <button id="demoBtn" class="btn btn-secondary" disabled>Demo (25 kb)</button>
           <button id="cancelBtn" class="btn btn-danger" style="display:none;">Cancel</button>
         </div>
       </div>
+
+      <div id="onnxBox" class="onnx-box" style="display:none;">
+        <div class="grid2">
+          <div>
+            <label for="onnxUrlInput">ONNX Model URL (auto-cached in browser)</label>
+            <input id="onnxUrlInput" type="text"
+              value="https://github.com/zephyris/kinetoorf/releases/download/v1.0.0/kinetoorf_unet_v1.onnx" />
+          </div>
+          <div>
+            <label for="onnxFileInput">Or Local <code>.onnx</code> File (for offline/local test)</label>
+            <input id="onnxFileInput" type="file" accept=".onnx" />
+          </div>
+        </div>
+        <div style="margin-top:0.5rem; font-size:0.83rem; color:var(--muted);">
+          <label style="display:inline-flex; align-items:center; gap:0.4rem; font-weight:normal; margin:0;">
+            <input id="rcTtaChk" type="checkbox" checked />
+            Reverse-complement TTA (exact parity with CLI; uncheck for ~2× faster WebGPU)
+          </label>
+        </div>
+      </div>
+
+      <div class="prog-wrap" id="progWrap"><div class="prog-bar" id="progBar"></div></div>
+      <div class="prog-lbl" id="progLbl"></div>
       <div id="log">Starting background Web Worker for Pyodide WebAssembly + NumPy...</div>
     </section>
 
@@ -139,20 +186,57 @@
         </table>
       </div>
     </section>
+
+    <section id="inspectorCard" class="card" style="display:none;">
+      <h2>3. Interactive Locus Inspector (ONNX UNet)</h2>
+      <p style="margin:0 0 0.7rem; font-size:0.88rem; color:var(--muted);">
+        Inspect per-base <strong>P(CDS)</strong>, multi-step <strong>SLAS / PAS CDFs</strong>, and calibrated start-codon posteriors for any predicted gene (~0.5 s on WebGPU).
+      </p>
+      <div class="grid3">
+        <div>
+          <label for="geneSel">Predicted Gene</label>
+          <select id="geneSel"></select>
+        </div>
+        <div>
+          <label for="flankInput">Flank (bp)</label>
+          <input id="flankInput" type="text" value="1200" />
+        </div>
+        <div style="display:flex; align-items:flex-end;">
+          <button id="inspectBtn" class="btn">Inspect Locus</button>
+        </div>
+      </div>
+      <canvas id="geneCanvas" class="locus-canvas" width="900" height="200"></canvas>
+      <canvas id="slasCanvas" class="locus-canvas" width="900" height="200"></canvas>
+      <canvas id="startCanvas" class="locus-canvas" width="900" height="190"></canvas>
+    </section>
   </main>
 
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.webgpu.min.js"></script>
+  <script src="./onnx_engine.js"></script>
   <script>
     let worker = null;
     let lastGff = "", lastFaa = "", lastStem = "kinetoorf";
     let demoFastaText = null;
     let timerHandle = null;
     let runStartMs = 0;
+    let cancelled = false;
+    let pendingWaiters = {};
 
     const logEl = document.getElementById("log");
     const statusEl = document.getElementById("pyStatus");
     const runBtn = document.getElementById("runBtn");
     const demoBtn = document.getElementById("demoBtn");
     const cancelBtn = document.getElementById("cancelBtn");
+    const modeSel = document.getElementById("modeSel");
+    const onnxBox = document.getElementById("onnxBox");
+    const progWrap = document.getElementById("progWrap");
+    const progBar = document.getElementById("progBar");
+    const progLbl = document.getElementById("progLbl");
+    const inspectBtn = document.getElementById("inspectBtn");
+
+    modeSel.addEventListener("change", () => {
+      onnxBox.style.display = modeSel.value === "ghmm" ? "none" : "block";
+    });
 
     function appendLog(msg) {
       logEl.textContent += (logEl.textContent ? "\n" : "") + msg;
@@ -164,6 +248,18 @@
         clearInterval(timerHandle);
         timerHandle = null;
       }
+    }
+
+    function setProgress(pct, label) {
+      if (pct === null) {
+        progWrap.style.display = "none";
+        progLbl.style.display = "none";
+        return;
+      }
+      progWrap.style.display = "block";
+      progLbl.style.display = "block";
+      progBar.style.width = `${Math.max(0, Math.min(100, pct)).toFixed(1)}%`;
+      progLbl.textContent = label;
     }
 
     function setBadgeReady() {
@@ -185,12 +281,55 @@
       timerEl.textContent = `${m}:${s}`;
     }
 
+    function waitForWorker(msgType) {
+      return new Promise((resolve, reject) => {
+        pendingWaiters[msgType] = { resolve, reject };
+      });
+    }
+
+    function rejectAllWaiters(err) {
+      const ws = pendingWaiters;
+      pendingWaiters = {};
+      for (const k of Object.keys(ws)) ws[k].reject(err);
+    }
+
+    function renderResults(data) {
+      lastGff = data.gff;
+      lastFaa = data.faa;
+      appendLog(`Completed (${data.mode.toUpperCase()}) in ${data.runtime_sec}s! Predicted ${data.n_genes} genes across ${data.genome_kb} kb (${data.gc_pct}% GC).`);
+      document.getElementById("statsGrid").innerHTML = `
+        <div class="stat-box"><div class="stat-val">${data.n_genes.toLocaleString()}</div><div class="stat-lbl">Predicted ORFs</div></div>
+        <div class="stat-box"><div class="stat-val">${data.med_len.toLocaleString()} nt</div><div class="stat-lbl">Median CDS Length</div></div>
+        <div class="stat-box"><div class="stat-val">${data.pct_hi_gene}%</div><div class="stat-lbl">High-Conf Genes (P≥0.9)</div></div>
+        <div class="stat-box"><div class="stat-val">${data.runtime_sec} s</div><div class="stat-lbl">Browser Runtime</div></div>
+      `;
+      document.getElementById("previewBody").innerHTML = data.preview.map(r => `
+        <tr>
+          <td>${r.id}</td><td>${r.chrom}</td><td>${r.start.toLocaleString()}–${r.end.toLocaleString()}</td>
+          <td>${r.strand}</td><td>${r.len.toLocaleString()}</td>
+          <td>${r.gp ?? "–"}</td><td>${r.sp ?? "–"}</td><td>${r.alts}</td>
+        </tr>
+      `).join("");
+      document.getElementById("resultsCard").style.display = "block";
+
+      const geneSel = document.getElementById("geneSel");
+      const genes = data.genes || [];
+      if (genes.length > 0) {
+        geneSel.innerHTML = genes.map((g, i) =>
+          `<option value="${i}">${g.id} | ${g.chrom}:${g.start + 1}-${g.end} (${g.strand}) | P(start)=${g.sp ?? "–"}</option>`
+        ).join("");
+        document.getElementById("inspectorCard").style.display = "block";
+      }
+    }
+
     function startWorker() {
       if (worker) {
         worker.terminate();
         worker = null;
       }
+      rejectAllWaiters(new Error("CANCELLED"));
       stopTimer();
+      setProgress(null, "");
       runBtn.disabled = true;
       demoBtn.disabled = true;
       cancelBtn.style.display = "none";
@@ -205,7 +344,7 @@
           appendLog(msg.text);
         } else if (msg.type === "ready") {
           setBadgeReady();
-          appendLog(`kinetoorf ${msg.version} ready (running in background Web Worker). Select a FASTA file or click 'Load Demo Contig'.`);
+          appendLog(`kinetoorf ${msg.version} ready (background Web Worker). Select a FASTA file or click 'Demo (25 kb)'.`);
           runBtn.disabled = false;
           demoBtn.disabled = false;
         } else if (msg.type === "demo_ready") {
@@ -215,32 +354,22 @@
           appendLog("Loaded synthetic 25 kb kinetoplastid demo contig (25 PTU genes). Click 'Annotate Genome'.");
         } else if (msg.type === "done") {
           stopTimer();
+          setProgress(null, "");
           setBadgeReady();
           cancelBtn.style.display = "none";
           runBtn.disabled = false;
           demoBtn.disabled = false;
-
-          const data = msg.data;
-          lastGff = data.gff;
-          lastFaa = data.faa;
-
-          appendLog(`Completed in ${data.runtime_sec}s! Predicted ${data.n_genes} genes across ${data.genome_kb} kb (${data.gc_pct}% GC).`);
-          document.getElementById("statsGrid").innerHTML = `
-            <div class="stat-box"><div class="stat-val">${data.n_genes.toLocaleString()}</div><div class="stat-lbl">Predicted ORFs</div></div>
-            <div class="stat-box"><div class="stat-val">${data.med_len.toLocaleString()} nt</div><div class="stat-lbl">Median CDS Length</div></div>
-            <div class="stat-box"><div class="stat-val">${data.pct_hi_gene}%</div><div class="stat-lbl">High-Conf Genes (P≥0.9)</div></div>
-            <div class="stat-box"><div class="stat-val">${data.runtime_sec} s</div><div class="stat-lbl">Browser Runtime</div></div>
-          `;
-          document.getElementById("previewBody").innerHTML = data.preview.map(r => `
-            <tr>
-              <td>${r.id}</td><td>${r.chrom}</td><td>${r.start.toLocaleString()}–${r.end.toLocaleString()}</td>
-              <td>${r.strand}</td><td>${r.len.toLocaleString()}</td>
-              <td>${r.gp ?? "–"}</td><td>${r.sp ?? "–"}</td><td>${r.alts}</td>
-            </tr>
-          `).join("");
-          document.getElementById("resultsCard").style.display = "block";
+          renderResults(msg.data);
+          if (pendingWaiters["done"]) {
+            const w = pendingWaiters["done"]; delete pendingWaiters["done"]; w.resolve(msg.data);
+          }
+        } else if (pendingWaiters[msg.type]) {
+          const w = pendingWaiters[msg.type];
+          delete pendingWaiters[msg.type];
+          w.resolve(msg);
         } else if (msg.type === "error") {
           stopTimer();
+          setProgress(null, "");
           cancelBtn.style.display = "none";
           statusEl.textContent = "Error";
           statusEl.style.background = "#fee2e2";
@@ -248,17 +377,26 @@
           appendLog("ERROR: " + msg.message + "\nNote: Serve this folder via GitHub Pages or `python -m http.server` (not file://).");
           runBtn.disabled = false;
           demoBtn.disabled = false;
+          rejectAllWaiters(new Error(msg.message));
         }
       };
       worker.onerror = (err) => {
         stopTimer();
+        setProgress(null, "");
         cancelBtn.style.display = "none";
         statusEl.textContent = "Worker Error";
         statusEl.style.background = "#fee2e2";
         statusEl.style.color = "#991b1b";
         appendLog("Worker error: " + (err.message || err));
+        rejectAllWaiters(new Error(err.message || "Worker error"));
       };
       worker.postMessage({ type: "init" });
+    }
+
+    function getOnnxOpts() {
+      const f = document.getElementById("onnxFileInput").files[0] || null;
+      const url = document.getElementById("onnxUrlInput").value.trim() || KinetoOnnx.DEFAULT_ONNX_URL;
+      return { file: f, url, onLog: appendLog };
     }
 
     demoBtn.addEventListener("click", () => {
@@ -268,6 +406,7 @@
     });
 
     cancelBtn.addEventListener("click", () => {
+      cancelled = true;
       logEl.textContent = "Cancelled. Restarting background Web Worker...";
       startWorker();
     });
@@ -278,11 +417,15 @@
         alert("Please select a FASTA file or load the demo contig first.");
         return;
       }
+      cancelled = false;
+      const mode = modeSel.value;
+      const useRcTta = document.getElementById("rcTtaChk").checked;
       runBtn.disabled = true;
       demoBtn.disabled = true;
       cancelBtn.style.display = "inline-block";
       document.getElementById("resultsCard").style.display = "none";
-      logEl.textContent = "Running GHMM in background Web Worker (UI stays responsive)...";
+      document.getElementById("inspectorCard").style.display = "none";
+      logEl.textContent = `Running ${mode.toUpperCase()} annotation...`;
       runStartMs = Date.now();
       setBadgeRunning(0);
       timerHandle = setInterval(() => {
@@ -295,14 +438,94 @@
         const sqFile = document.getElementById("slapInput").files[0];
         const sqText = sqFile ? await sqFile.text() : null;
         const stops = document.getElementById("stopInput").value.trim() || "TAA,TAG,TGA";
-        worker.postMessage({ type: "run", faText, sqText, stops });
+
+        if (mode === "ghmm") {
+          worker.postMessage({ type: "run", faText, sqText, stops });
+          return;
+        }
+
+        // UNet / Hybrid path: ONNX Runtime Web (WebGPU/WASM) + Pyodide Viterbi decoder
+        const { backend } = await KinetoOnnx.ensureSession(getOnnxOpts());
+        if (cancelled) return;
+
+        const prepP = waitForWorker("neural_prepared");
+        worker.postMessage({ type: "prepare_neural", faText, sqText, stops, mode });
+        const prepMsg = await prepP;
+        const contigs = prepMsg.data.contigs;
+        const totalTiles = contigs.reduce((acc, c) => acc + KinetoOnnx.countTilesForContig(c.length).n, 0);
+        appendLog(`Prepared ${contigs.length} contig(s) (${totalTiles} tiles, backend=${backend.toUpperCase()}, RC-TTA=${useRcTta}).`);
+
+        let tilesDone = 0;
+        const tInfer0 = performance.now();
+        for (const c of contigs) {
+          if (cancelled) return;
+          const dnaP = waitForWorker("contig_dna");
+          worker.postMessage({ type: "get_contig_dna", chrom: c.chrom });
+          const dnaMsg = await dnaP;
+          const arrP = new Uint8Array(dnaMsg.dna);
+
+          const { segOut, evOut } = await KinetoOnnx.predictContigLogits(arrP, {
+            useRcTta,
+            isCancelled: () => cancelled,
+            onTile: (ti, tn) => {
+              tilesDone++;
+              const pct = (100 * tilesDone) / Math.max(totalTiles, 1);
+              const elapsed = (performance.now() - tInfer0) / 1000;
+              const eta = tilesDone > 0 ? (elapsed / tilesDone) * (totalTiles - tilesDone) : 0;
+              const etaStr = eta < 60 ? `${eta.toFixed(0)}s` : `${(eta / 60).toFixed(1)} min`;
+              setProgress(pct, `ONNX (${backend.toUpperCase()}): tile ${tilesDone}/${totalTiles} (${pct.toFixed(1)}%) — ETA ${etaStr}`);
+            },
+          });
+
+          const decP = waitForWorker("contig_decoded");
+          worker.postMessage(
+            { type: "decode_contig_neural", chrom: c.chrom, segBuf: segOut.buffer, evBuf: evOut.buffer },
+            [segOut.buffer, evOut.buffer]
+          );
+          const decMsg = await decP;
+          appendLog(`  decoded ${c.chrom}: ${decMsg.nGenes} ORFs`);
+        }
+
+        const doneP = waitForWorker("done");
+        worker.postMessage({ type: "finalize_neural" });
+        await doneP;
       } catch (err) {
+        if (String(err).includes("CANCELLED")) return;
         stopTimer();
+        setProgress(null, "");
         cancelBtn.style.display = "none";
         setBadgeReady();
         runBtn.disabled = false;
         demoBtn.disabled = false;
-        appendLog("ERROR reading input file: " + err);
+        appendLog("ERROR: " + err);
+      }
+    });
+
+    inspectBtn.addEventListener("click", async () => {
+      inspectBtn.disabled = true;
+      try {
+        onnxBox.style.display = "block";
+        await KinetoOnnx.ensureSession(getOnnxOpts());
+        const geneIdx = parseInt(document.getElementById("geneSel").value, 10) || 0;
+        const flankBp = Math.max(200, Math.min(4000, parseInt(document.getElementById("flankInput").value, 10) || 1200));
+
+        const locP = waitForWorker("locus_data");
+        worker.postMessage({ type: "get_locus_data", geneIdx, flankBp });
+        const locMsg = await locP;
+        const locus = locMsg.data;
+        const u8 = new Uint8Array(locus.dna_u8);
+        const t0 = performance.now();
+        const preds = await KinetoOnnx.runSingleTileRC(u8, 0, true);
+        KinetoOnnx.drawLocusPanels(locus, preds, {
+          geneCanvas: document.getElementById("geneCanvas"),
+          slasCanvas: document.getElementById("slasCanvas"),
+          startCanvas: document.getElementById("startCanvas"),
+        });
+        appendLog(`Inspected ${locus.id} in ${((performance.now() - t0) / 1000).toFixed(2)}s (RC-TTA ONNX tile).`);
+      } catch (err) {
+        appendLog("Locus Inspector ERROR: " + err);
+      } finally {
+        inspectBtn.disabled = false;
       }
     });
 
