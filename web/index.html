@@ -175,9 +175,14 @@
     function setBadgeRunning(elapsedSec) {
       const m = Math.floor(elapsedSec / 60);
       const s = String(elapsedSec % 60).padStart(2, "0");
-      statusEl.innerHTML = `<span class="spinner"></span>Running (${m}:${s})`;
-      statusEl.style.background = "#fef3c7";
-      statusEl.style.color = "#92400e";
+      let timerEl = document.getElementById("runTimer");
+      if (!timerEl) {
+        statusEl.innerHTML = '<span class="spinner"></span>Running (<span id="runTimer"></span>)';
+        statusEl.style.background = "#fef3c7";
+        statusEl.style.color = "#92400e";
+        timerEl = document.getElementById("runTimer");
+      }
+      timerEl.textContent = `${m}:${s}`;
     }
 
     function startWorker() {
