@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>kinetoorf — Browser-Based Kinetoplastid Gene Annotator</title>
+  <title>kinetoorf — Kinetoplastid Gene Annotator</title>
   <style>
     :root {
       --bg: #f6f8fb; --card: #ffffff; --ink: #1e293b; --muted: #5b6b82;
@@ -16,28 +16,57 @@
     }
     header {
       background: linear-gradient(135deg, #034e7b 0%, #0570b0 100%);
-      color: #fff; padding: 1.8rem 1.5rem; text-align: center;
+      color: #fff; padding: 1.85rem 1.5rem 1.55rem; text-align: center;
     }
-    header h1 { margin: 0 0 0.35rem; font-size: 1.8rem; letter-spacing: -0.02em; }
-    header p { margin: 0; opacity: 0.92; max-width: 760px; margin-inline: auto; font-size: 0.97rem; }
-    main { max-width: 980px; margin: 1.5rem auto 3rem; padding: 0 1rem; display: grid; gap: 1.25rem; }
+    header h1 { margin: 0 0 0.4rem; font-size: 1.8rem; letter-spacing: -0.02em; font-weight: 700; }
+    header h1 code {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      background: rgba(255, 255, 255, 0.16); padding: 0.08em 0.38em; border-radius: 6px;
+      font-size: 0.92em;
+    }
+    header p { margin: 0; opacity: 0.93; max-width: 720px; margin-inline: auto; font-size: 0.98rem; }
+    header .header-links {
+      margin-top: 0.7rem; font-size: 0.89rem; display: flex; justify-content: center;
+      gap: 1.2rem; flex-wrap: wrap;
+    }
+    header a { color: #fde68a; font-weight: 600; text-decoration: none; border-bottom: 1px solid rgba(253, 230, 138, 0.5); }
+    header a:hover { border-bottom-color: #fde68a; }
+    main { max-width: 980px; margin: 1.5rem auto 2.5rem; padding: 0 1rem; display: grid; gap: 1.25rem; }
     .card {
       background: var(--card); border: 1px solid var(--border); border-radius: 10px;
       padding: 1.25rem 1.5rem; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
     }
-    .card h2 { margin: 0 0 0.75rem; font-size: 1.15rem; color: var(--accent-dark); }
+    .card h2 { margin: 0 0 0.75rem; font-size: 1.15rem; color: var(--accent-dark); display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
-    .grid3 { display: grid; grid-template-columns: 1.2fr 0.8fr 1fr; gap: 1rem; }
+    .grid3 { display: grid; grid-template-columns: 1.35fr 0.7fr 1.05fr; gap: 1rem; }
     @media (max-width: 760px) { .grid2, .grid3 { grid-template-columns: 1fr; } }
-    label { display: block; font-weight: 600; font-size: 0.9rem; margin-bottom: 0.3rem; }
-    input[type="file"], input[type="text"], select {
-      width: 100%; padding: 0.55rem; border: 1px solid var(--border); border-radius: 6px;
-      background: #fbfcfe; font-size: 0.9rem;
+    label { display: block; font-weight: 600; font-size: 0.9rem; margin-bottom: 0.35rem; }
+    input[type="text"], select {
+      width: 100%; padding: 0.55rem 0.65rem; border: 1px solid var(--border); border-radius: 6px;
+      background: #fbfcfe; font-size: 0.9rem; color: var(--ink);
     }
-    .hint { font-size: 0.82rem; color: var(--muted); margin-top: 0.25rem; }
+    input[type="file"] { width: 100%; font-size: 0.86rem; }
+    .drop-zone {
+      position: relative; border: 2px dashed #b8c7d9; border-radius: 9px;
+      background: #f8fafd; padding: 1.1rem 1rem; text-align: center; cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .drop-zone:hover, .drop-zone.dragover {
+      border-color: var(--accent); background: #eff6ff;
+    }
+    .drop-zone input[type="file"] {
+      position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%;
+    }
+    .drop-title { font-weight: 600; font-size: 0.92rem; color: var(--accent-dark); }
+    .drop-sub { font-size: 0.8rem; color: var(--muted); margin-top: 0.2rem; }
+    .drop-file {
+      font-size: 0.82rem; font-weight: 600; color: var(--ok); margin-top: 0.35rem;
+      word-break: break-all; display: none;
+    }
+    .hint { font-size: 0.8rem; color: var(--muted); margin-top: 0.3rem; }
     .btn {
-      display: inline-block; padding: 0.65rem 1.35rem; border: none; border-radius: 7px;
-      background: var(--accent); color: #fff; font-weight: 600; font-size: 0.95rem;
+      display: inline-block; padding: 0.62rem 1.25rem; border: none; border-radius: 7px;
+      background: var(--accent); color: #fff; font-weight: 600; font-size: 0.93rem;
       cursor: pointer; transition: background 0.15s;
     }
     .btn:hover:not(:disabled) { background: var(--accent-dark); }
@@ -52,10 +81,14 @@
       border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: -2px; margin-right: 0.35rem;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
-    .onnx-box {
-      margin-top: 0.9rem; padding: 0.8rem 1rem; border-radius: 8px;
-      background: #f0f9ff; border: 1px solid #bae6fd;
+    details.advanced {
+      margin-top: 0.95rem; border: 1px solid var(--border); border-radius: 8px;
+      background: #f8fafc; padding: 0.55rem 0.9rem;
     }
+    details.advanced summary {
+      cursor: pointer; font-size: 0.87rem; font-weight: 600; color: var(--muted); user-select: none;
+    }
+    details.advanced[open] summary { color: var(--accent-dark); margin-bottom: 0.65rem; }
     .prog-wrap {
       display: none; margin-top: 0.8rem; background: #e2e8f0; border-radius: 999px; height: 10px; overflow: hidden;
     }
@@ -65,8 +98,8 @@
     .prog-lbl { font-size: 0.8rem; color: var(--muted); margin-top: 0.25rem; display: none; }
     #log {
       background: #0f172a; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-      font-size: 0.82rem; padding: 0.9rem; border-radius: 7px; min-height: 110px; max-height: 240px;
-      overflow-y: auto; white-space: pre-wrap; margin-top: 0.8rem;
+      font-size: 0.81rem; padding: 0.85rem; border-radius: 7px; min-height: 105px; max-height: 230px;
+      overflow-y: auto; white-space: pre-wrap; margin-top: 0.85rem;
     }
     .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.75rem; margin-bottom: 1rem; }
     @media (max-width: 700px) { .stats { grid-template-columns: repeat(2, 1fr); } }
@@ -79,54 +112,67 @@
     th, td { text-align: left; padding: 0.42rem 0.55rem; border-bottom: 1px solid var(--border); }
     th { background: #f1f5f9; font-weight: 600; }
     .badge {
-      display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px;
+      display: inline-block; padding: 0.15rem 0.55rem; border-radius: 999px;
       font-size: 0.75rem; font-weight: 600; background: #e0f2fe; color: var(--accent-dark);
     }
     .locus-canvas {
       width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; margin-top: 0.65rem; background: #fff;
     }
+    footer {
+      text-align: center; font-size: 0.82rem; color: var(--muted); padding: 0 1rem 2rem;
+    }
+    footer a { color: var(--accent); text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
   </style>
 </head>
 <body>
   <header>
-    <h1>kinetoorf — Client-Side Kinetoplastid Gene Annotator</h1>
+    <h1><code>kinetoorf</code> Kinetoplastid Gene Annotator</h1>
     <p>
-      Runs 100% locally in your browser via WebAssembly (Pyodide GHMM) and optional WebGPU (ONNX Runtime Web UNet / Hybrid).
-      No installation, no server upload — your genome FASTA never leaves your computer.
+      Runs locally in your browser. No installation, no server upload. Your data never leaves your computer.
     </p>
-    <p style="margin-top:0.65rem; font-size:0.88rem;">
-      For large multi-genome runs on a free cloud GPU:
-      <a href="https://colab.research.google.com/github/zephyris/kinetoorf/blob/main/notebooks/kinetoorf_colab.ipynb"
-         target="_blank" rel="noopener"
-         style="color:#fde68a; font-weight:700; text-decoration:underline; margin-left:0.3rem;">
-        Open Interactive GPU Notebook in Google Colab ↗
-      </a>
-    </p>
+    <div class="header-links">
+      <span>Alternatively, run in an
+        <a href="https://colab.research.google.com/github/zephyris/kinetoorf/blob/main/notebooks/kinetoorf_colab.ipynb"
+           target="_blank" rel="noopener">Interactive GPU Notebook in Google Colab ↗</a>
+      </span>
+      <a href="https://github.com/zephyris/kinetoorf" target="_blank" rel="noopener">GitHub Repository ↗</a>
+    </div>
   </header>
 
   <main>
     <section class="card">
-      <h2>1. Input Sequence &amp; Options <span id="pyStatus" class="badge">Loading Python runtime...</span></h2>
+      <h2>1. Input Data &amp; Options <span id="pyStatus" class="badge">Loading Python runtime...</span></h2>
       <div class="grid2">
         <div>
-          <label for="fastaInput">Genome or Contig FASTA (.fa, .fasta)</label>
-          <input id="fastaInput" type="file" accept=".fa,.fasta,.fna,.txt" />
-          <div class="hint">GHMM: ~6–7 min for 32 Mb (CPU). UNet/Hybrid (WebGPU): ~20 min for 32 Mb, ~0.5 s per locus.</div>
+          <label for="fastaInput">Genome or Contig FASTA</label>
+          <div class="drop-zone" id="fastaDrop">
+            <input id="fastaInput" type="file" accept=".fa,.fasta,.fna,.txt" />
+            <div class="drop-title">Drop FASTA file here, or click to browse</div>
+            <div class="drop-sub">.fa, .fasta, or .fna</div>
+            <div class="drop-file" id="fastaFileLbl"></div>
+          </div>
+          <div class="hint">32 Mb genome: ~6–7 min (GHMM) or ~20 min (UNet/Hybrid, WebGPU).</div>
         </div>
         <div>
-          <label for="slapInput">Optional slapquant GFF3 (SLAS / PAS sites)</label>
-          <input id="slapInput" type="file" accept=".gff,.gff3" />
-          <div class="hint">Refines start codons and prints nearest SLAS/PAS coordinates.</div>
+          <label for="slapInput">SLAS / PAS Evidence (optional GFF3)</label>
+          <div class="drop-zone" id="slapDrop">
+            <input id="slapInput" type="file" accept=".gff,.gff3" />
+            <div class="drop-title">Drop slapquant GFF3 here, or click to browse</div>
+            <div class="drop-sub">Optional .gff / .gff3 with SLAS and PAS sites</div>
+            <div class="drop-file" id="slapFileLbl"></div>
+          </div>
+          <div class="hint">Refines start codons and anchors UTR boundaries when available.</div>
         </div>
       </div>
 
-      <div class="grid3" style="margin-top: 0.9rem;">
+      <div class="grid3" style="margin-top: 1rem;">
         <div>
-          <label for="modeSel">Annotation Mode</label>
+          <label for="modeSel">Mode</label>
           <select id="modeSel">
-            <option value="ghmm" selected>GHMM (fast, CPU WebAssembly — no extra download)</option>
-            <option value="hybrid">Hybrid (GHMM + ONNX UNet — best overall accuracy)</option>
-            <option value="neural">UNet (ONNX WebGPU/WASM — ab initio SLAS/PAS)</option>
+            <option value="hybrid" selected>Hybrid — best overall, slowest</option>
+            <option value="ghmm">GHMM — fast, lightweight</option>
+            <option value="neural">UNet — deep learning, predicts SLAS/PAS</option>
           </select>
         </div>
         <div>
@@ -134,14 +180,15 @@
           <input id="stopInput" type="text" value="TAA,TAG,TGA" />
           <div class="hint">e.g. <code>TGA</code> for <em>B. nonstop</em></div>
         </div>
-        <div style="display:flex; align-items:flex-end; gap:0.6rem; flex-wrap:wrap;">
+        <div style="display:flex; align-items:flex-end; gap:0.55rem; flex-wrap:wrap;">
           <button id="runBtn" class="btn" disabled>Annotate Genome</button>
           <button id="demoBtn" class="btn btn-secondary" disabled>Demo (25 kb)</button>
           <button id="cancelBtn" class="btn btn-danger" style="display:none;">Cancel</button>
         </div>
       </div>
 
-      <div id="onnxBox" class="onnx-box" style="display:none;">
+      <details class="advanced" id="advSettings">
+        <summary>Advanced settings (ONNX model path, local file, and reverse-complement TTA)</summary>
         <div class="grid2">
           <div>
             <label for="onnxUrlInput">ONNX Model URL (auto-cached in browser)</label>
@@ -149,17 +196,17 @@
               value="https://github.com/zephyris/kinetoorf/releases/download/v1.0.0/kinetoorf_unet_v1.onnx" />
           </div>
           <div>
-            <label for="onnxFileInput">Or Local <code>.onnx</code> File (for offline/local test)</label>
+            <label for="onnxFileInput">Local <code>.onnx</code> Model File (offline / testing)</label>
             <input id="onnxFileInput" type="file" accept=".onnx" />
           </div>
         </div>
-        <div style="margin-top:0.5rem; font-size:0.83rem; color:var(--muted);">
-          <label style="display:inline-flex; align-items:center; gap:0.4rem; font-weight:normal; margin:0;">
+        <div style="margin-top:0.65rem; font-size:0.84rem; color:var(--muted);">
+          <label style="display:inline-flex; align-items:center; gap:0.45rem; font-weight:normal; margin:0; cursor:pointer;">
             <input id="rcTtaChk" type="checkbox" checked />
-            Reverse-complement TTA (exact parity with CLI; uncheck for ~2× faster WebGPU)
+            Reverse-complement averaging (exact parity with CLI; uncheck for ~2× faster WebGPU)
           </label>
         </div>
-      </div>
+      </details>
 
       <div class="prog-wrap" id="progWrap"><div class="prog-bar" id="progBar"></div></div>
       <div class="prog-lbl" id="progLbl"></div>
@@ -188,7 +235,7 @@
     </section>
 
     <section id="inspectorCard" class="card" style="display:none;">
-      <h2>3. Interactive Locus Inspector (ONNX UNet)</h2>
+      <h2>3. Interactive Locus Inspector (UNet)</h2>
       <p style="margin:0 0 0.7rem; font-size:0.88rem; color:var(--muted);">
         Inspect per-base <strong>P(CDS)</strong>, multi-step <strong>SLAS / PAS CDFs</strong>, and calibrated start-codon posteriors for any predicted gene (~0.5 s on WebGPU).
       </p>
@@ -211,6 +258,12 @@
     </section>
   </main>
 
+  <footer>
+    <code>kinetoorf</code> · MIT License ·
+    <a href="https://github.com/zephyris/kinetoorf" target="_blank" rel="noopener">Source on GitHub</a> ·
+    <a href="https://colab.research.google.com/github/zephyris/kinetoorf/blob/main/notebooks/kinetoorf_colab.ipynb" target="_blank" rel="noopener">Google Colab Notebook</a>
+  </footer>
+
   <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.webgpu.min.js"></script>
   <script src="./onnx_engine.js"></script>
   <script>
@@ -228,15 +281,50 @@
     const demoBtn = document.getElementById("demoBtn");
     const cancelBtn = document.getElementById("cancelBtn");
     const modeSel = document.getElementById("modeSel");
-    const onnxBox = document.getElementById("onnxBox");
     const progWrap = document.getElementById("progWrap");
     const progBar = document.getElementById("progBar");
     const progLbl = document.getElementById("progLbl");
     const inspectBtn = document.getElementById("inspectBtn");
 
-    modeSel.addEventListener("change", () => {
-      onnxBox.style.display = modeSel.value === "ghmm" ? "none" : "block";
-    });
+    function formatSize(bytes) {
+      if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;
+      if (bytes >= 1e3) return `${(bytes / 1e3).toFixed(1)} KB`;
+      return `${bytes} B`;
+    }
+
+    function wireDropZone(zoneId, inputId, labelId) {
+      const zone = document.getElementById(zoneId);
+      const input = document.getElementById(inputId);
+      const label = document.getElementById(labelId);
+
+      function showFile(file) {
+        if (!file) {
+          label.style.display = "none";
+          label.textContent = "";
+          return;
+        }
+        label.textContent = `Selected: ${file.name} (${formatSize(file.size)})`;
+        label.style.display = "block";
+      }
+
+      input.addEventListener("change", () => showFile(input.files[0]));
+      zone.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        zone.classList.add("dragover");
+      });
+      zone.addEventListener("dragleave", () => zone.classList.remove("dragover"));
+      zone.addEventListener("drop", (e) => {
+        e.preventDefault();
+        zone.classList.remove("dragover");
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          input.files = e.dataTransfer.files;
+          showFile(input.files[0]);
+        }
+      });
+    }
+
+    wireDropZone("fastaDrop", "fastaInput", "fastaFileLbl");
+    wireDropZone("slapDrop", "slapInput", "slapFileLbl");
 
     function appendLog(msg) {
       logEl.textContent += (logEl.textContent ? "\n" : "") + msg;
@@ -263,7 +351,7 @@
     }
 
     function setBadgeReady() {
-      statusEl.textContent = "Ready (Web Worker)";
+      statusEl.textContent = "Ready";
       statusEl.style.background = "#dcfce7";
       statusEl.style.color = "#166534";
     }
@@ -344,13 +432,16 @@
           appendLog(msg.text);
         } else if (msg.type === "ready") {
           setBadgeReady();
-          appendLog(`kinetoorf ${msg.version} ready (background Web Worker). Select a FASTA file or click 'Demo (25 kb)'.`);
+          appendLog(`kinetoorf ${msg.version} ready. Drop a FASTA file above or click 'Demo (25 kb)'.`);
           runBtn.disabled = false;
           demoBtn.disabled = false;
         } else if (msg.type === "demo_ready") {
           demoFastaText = msg.fasta;
           lastStem = "demo_contig";
           demoBtn.disabled = false;
+          const lbl = document.getElementById("fastaFileLbl");
+          lbl.textContent = "Loaded: synthetic demo contig (25 kb, 25 PTU genes)";
+          lbl.style.display = "block";
           appendLog("Loaded synthetic 25 kb kinetoplastid demo contig (25 PTU genes). Click 'Annotate Genome'.");
         } else if (msg.type === "done") {
           stopTimer();
@@ -414,7 +505,7 @@
     runBtn.addEventListener("click", async () => {
       const faFile = document.getElementById("fastaInput").files[0];
       if (!faFile && !demoFastaText) {
-        alert("Please select a FASTA file or load the demo contig first.");
+        alert("Please drop/select a FASTA file or click 'Demo (25 kb)' first.");
         return;
       }
       cancelled = false;
@@ -467,7 +558,7 @@
           const { segOut, evOut } = await KinetoOnnx.predictContigLogits(arrP, {
             useRcTta,
             isCancelled: () => cancelled,
-            onTile: (ti, tn) => {
+            onTile: () => {
               tilesDone++;
               const pct = (100 * tilesDone) / Math.max(totalTiles, 1);
               const elapsed = (performance.now() - tInfer0) / 1000;
@@ -504,7 +595,6 @@
     inspectBtn.addEventListener("click", async () => {
       inspectBtn.disabled = true;
       try {
-        onnxBox.style.display = "block";
         await KinetoOnnx.ensureSession(getOnnxOpts());
         const geneIdx = parseInt(document.getElementById("geneSel").value, 10) || 0;
         const flankBp = Math.max(200, Math.min(4000, parseInt(document.getElementById("flankInput").value, 10) || 1200));

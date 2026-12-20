@@ -406,13 +406,19 @@
         f2.ctx.setLineDash([]);
       }
     }
+    f2.ctx.fillStyle = "#475569";
+    f2.ctx.font = "10px sans-serif";
+    f2.ctx.textAlign = "left";
+    f2.ctx.fillText(lo.toLocaleString(), f2.padL, f2.H - 8);
+    f2.ctx.textAlign = "right";
+    f2.ctx.fillText(hi.toLocaleString() + " bp", f2.W - f2.padR, f2.H - 8);
 
-    // Panel 3: Start-codon calibrated posterior bars + 5'->3' CDF
+    // Panel 3: Start-codon calibrated posterior bars + 5'->3' CDF on the SAME genomic coordinates [lo, hi]
     const alts = locus.alts || [];
     const f3 = plotFrame(
       startCanvas,
       "Prob / CDF",
-      `Calibrated Start-Codon Distribution (${alts.length || 1} candidate in-frame ATG${alts.length === 1 ? "" : "s"})`
+      `Calibrated Start-Codon Distribution (${alts.length || 1} candidate in-frame ATG${alts.length === 1 ? "" : "s"}, genomic coords)`
     );
     if (alts.length === 0) {
       f3.ctx.fillStyle = "#475569";
@@ -420,35 +426,51 @@
       f3.ctx.textAlign = "center";
       f3.ctx.fillText("Single unambiguous start codon (P = 1.000)", f3.W / 2, f3.H / 2);
     } else {
-      const rel = alts.map((a) => (locus.strand === "+" ? a.pos - alts[0].pos : alts[0].pos - a.pos));
-      const rMax = Math.max(30, ...rel) + 20;
-      const sx3 = (r) => f3.padL + ((r + 10) / (rMax + 10)) * (f3.W - f3.padL - f3.padR);
+      const by0 = sy(0, f3);
       f3.ctx.fillStyle = "rgba(116, 169, 207, 0.78)";
       for (let i = 0; i < alts.length; i++) {
-        const bx = sx3(rel[i]);
+        if (alts[i].pos < lo || alts[i].pos > hi) continue;
+        const bx = sx(alts[i].pos, f3);
         const by = sy(alts[i].prob, f3);
-        const by0 = sy(0, f3);
-        f3.ctx.fillRect(bx - 5, by, 10, by0 - by);
+        f3.ctx.fillRect(bx - 3, by, 6, by0 - by);
       }
+
+      // Draw CDF in 5'->3' transcript order along genomic x-axis [lo, hi]
+      const ordered = [...alts].sort((a, b) => (locus.strand === "+" ? a.pos - b.pos : b.pos - a.pos));
       f3.ctx.strokeStyle = "#b2182b";
       f3.ctx.lineWidth = 2.2;
       f3.ctx.beginPath();
-      f3.ctx.moveTo(sx3(-10), sy(0, f3));
+      const xStart = locus.strand === "+" ? f3.padL : f3.W - f3.padR;
+      const xEnd = locus.strand === "+" ? f3.W - f3.padR : f3.padL;
+      f3.ctx.moveTo(xStart, sy(0, f3));
       let prevCdf = 0;
-      for (let i = 0; i < alts.length; i++) {
-        const x = sx3(rel[i]);
+      for (let i = 0; i < ordered.length; i++) {
+        const clampedPos = Math.max(lo, Math.min(hi, ordered[i].pos));
+        const x = sx(clampedPos, f3);
         f3.ctx.lineTo(x, sy(prevCdf, f3));
-        f3.ctx.lineTo(x, sy(alts[i].cdf, f3));
-        prevCdf = alts[i].cdf;
+        f3.ctx.lineTo(x, sy(ordered[i].cdf, f3));
+        prevCdf = ordered[i].cdf;
       }
-      f3.ctx.lineTo(sx3(rMax), sy(1.0, f3));
+      f3.ctx.lineTo(xEnd, sy(1.0, f3));
       f3.ctx.stroke();
-      f3.ctx.fillStyle = "#475569";
-      f3.ctx.font = "10px sans-serif";
-      f3.ctx.fillText("0 bp (5'-most ATG)", f3.padL, f3.H - 8);
-      f3.ctx.textAlign = "right";
-      f3.ctx.fillText(`+${rMax} bp`, f3.W - f3.padR, f3.H - 8);
+
+      // Highlight chosen start codon position for easy vertical alignment with Panel 1
+      const cxChosen = sx(chosenStart, f3);
+      f3.ctx.strokeStyle = "rgba(178, 24, 43, 0.45)";
+      f3.ctx.lineWidth = 1.2;
+      f3.ctx.setLineDash([4, 3]);
+      f3.ctx.beginPath();
+      f3.ctx.moveTo(cxChosen, f3.padT);
+      f3.ctx.lineTo(cxChosen, f3.H - f3.padB);
+      f3.ctx.stroke();
+      f3.ctx.setLineDash([]);
     }
+    f3.ctx.fillStyle = "#475569";
+    f3.ctx.font = "10px sans-serif";
+    f3.ctx.textAlign = "left";
+    f3.ctx.fillText(lo.toLocaleString(), f3.padL, f3.H - 8);
+    f3.ctx.textAlign = "right";
+    f3.ctx.fillText(hi.toLocaleString() + " bp", f3.W - f3.padR, f3.H - 8);
   }
 
   global.KinetoOnnx = {
