@@ -12,3 +12,4 @@ tracks/
 unet_run/
 *.gff3
 *.faa
+web/*.onnx

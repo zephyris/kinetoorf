@@ -10,8 +10,7 @@
   const MARGIN = 2048;
   const CORE = WINDOW - 2 * MARGIN; // 12288
   const CACHE_NAME = "kinetoorf-onnx-v1";
-  const DEFAULT_ONNX_URL =
-    "https://github.com/zephyris/kinetoorf/releases/download/v1.0.0/kinetoorf_unet_v1.onnx";
+  const DEFAULT_ONNX_URL = "./kinetoorf_unet_v1.onnx";
 
   let session = null;
   let activeBackend = null;
