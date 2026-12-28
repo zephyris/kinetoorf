@@ -21,6 +21,7 @@ from typing import Any
 import numpy as np
 
 from kinetoorf.decoder.viterbi import (
+    BLASTOCRITHIDIA_BOOTSTRAP_STOPS,
     STANDARD_STARTS,
     STANDARD_STOPS,
     DecoderParams,
@@ -28,6 +29,7 @@ from kinetoorf.decoder.viterbi import (
     SiteTrack,
     decode_contig_viterbi,
     enumerate_candidate_orfs_arrays,
+    enumerate_soft_stop_orfs_arrays,
     revcomp,
 )
 
@@ -79,6 +81,41 @@ def compute_hexamer_indices(arr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     k6[5:] = np.where(v, idx, 0)
     valid[5:] = v
     return k6, valid
+
+
+def _impute_codon_hexamers(
+    coding_hex: np.ndarray,
+    src_codon: str = "TGG",
+    dst_codon: str = "TGA",
+) -> np.ndarray:
+    """Impute in-frame coding hexamer counts for a bootstrap-excluded codon (e.g. TGA) from a synonymous codon (TGG).
+
+    Used exclusively on Iteration 0 when bootstrapping soft-stop genomes (such as Blastocrithidia)
+    from TGA-delimited fragments so Iteration 1 can read through internal TGA (Trp) codons without
+    an artificial zero-count penalty. Subsequent EM iterations learn native TGA frequencies directly.
+    """
+    bmap = {"A": 0, "C": 1, "G": 2, "T": 3}
+    s0, s1, s2 = bmap[src_codon[0]], bmap[src_codon[1]], bmap[src_codon[2]]
+    d0, d1, d2 = bmap[dst_codon[0]], bmap[dst_codon[1]], bmap[dst_codon[2]]
+    out = coding_hex.copy()
+    # Hexamer index encodes (b0, b1, b2, b3, b4, b5) ending at codon position `phase`.
+    # Complete in-frame codons inside the 6-mer sit at:
+    #   phase 0: (b2, b3, b4)
+    #   phase 1: (b1, b2, b3)
+    #   phase 2: (b0, b1, b2) and (b3, b4, b5)
+    c_views = out.reshape(3, 4, 4, 4, 4, 4, 4)
+    src_views = coding_hex.reshape(3, 4, 4, 4, 4, 4, 4)
+    # Phase 0: complete codon at indices (2, 3, 4)
+    c_views[0, :, :, d0, d1, d2, :] = np.maximum(c_views[0, :, :, d0, d1, d2, :], src_views[0, :, :, s0, s1, s2, :])
+    # Phase 1: complete codon at indices (1, 2, 3)
+    c_views[1, :, d0, d1, d2, :, :] = np.maximum(c_views[1, :, d0, d1, d2, :, :], src_views[1, :, s0, s1, s2, :, :])
+    # Phase 2: complete codons at indices (0, 1, 2) and (3, 4, 5)
+    c_views[2, d0, d1, d2, :, :, :] = np.maximum(c_views[2, d0, d1, d2, :, :, :], src_views[2, s0, s1, s2, :, :, :])
+    c_views[2, :, :, :, d0, d1, d2] = np.maximum(c_views[2, :, :, :, d0, d1, d2], src_views[2, :, :, :, s0, s1, s2])
+    c_views[2, d0, d1, d2, d0, d1, d2] = max(
+        int(c_views[2, d0, d1, d2, d0, d1, d2]), int(src_views[2, s0, s1, s2, s0, s1, s2])
+    )
+    return out
 
 
 def _imm_logprobs_from_hexamers(hex_counts: np.ndarray, alpha: float = 1.0, max_order: int = 5) -> np.ndarray:
@@ -340,6 +377,7 @@ class TrypGHMM:
         slas_by_chrom: dict[str, tuple[SiteTrack, SiteTrack]] | None = None,
         pas_by_chrom: dict[str, tuple[SiteTrack, SiteTrack]] | None = None,
         fit_kozak_and_length: bool = True,
+        impute_bootstrap_codons: tuple[tuple[str, str], ...] = (),
     ) -> None:
         """Closed-form MLE estimation of all GHMM sub-models from curated ORFs."""
         coding_hex = np.zeros((3, 4096), dtype=np.int64)
@@ -475,6 +513,10 @@ class TrypGHMM:
                             pi = int(p)
                             if pi >= up and pi + down <= L:
                                 neg_kozak.append(arr_p[pi - up : pi + down])
+
+        # Optionally impute bootstrap-excluded sense codons (e.g. TGA <- TGG on Iter 0 for Blastocrithidia)
+        for src_cod, dst_cod in impute_bootstrap_codons:
+            coding_hex = _impute_codon_hexamers(coding_hex, src_codon=src_cod, dst_codon=dst_cod)
 
         # Compute IMM log-probability tables
         for phase in range(3):
@@ -765,14 +807,23 @@ class TrypGHMM:
                 occ[p.start : p.end] = True
             ig_bp += int(np.sum(~occ))
 
-            s_arr, e_arr, st_arr, _ = enumerate_candidate_orfs_arrays(
-                ap,
-                arr_m=am,
-                min_orf_nt=self.params.min_orf_nt,
-                max_orf_nt=self.params.max_orf_nt,
-                start_codons=self.params.start_codons,
-                stop_codons=self.params.stop_codons,
-            )
+            if self.params.soft_stop_codons:
+                s_arr, e_arr, st_arr, _ = enumerate_soft_stop_orfs_arrays(
+                    ap,
+                    llr,
+                    arr_m=am,
+                    tis_scores=tis,
+                    params=self.params,
+                )
+            else:
+                s_arr, e_arr, st_arr, _ = enumerate_candidate_orfs_arrays(
+                    ap,
+                    arr_m=am,
+                    min_orf_nt=self.params.min_orf_nt,
+                    max_orf_nt=self.params.max_orf_nt,
+                    start_codons=self.params.start_codons,
+                    stop_codons=self.params.stop_codons,
+                )
             if len(s_arr) == 0:
                 continue
             mid = (s_arr + e_arr) >> 1
@@ -830,25 +881,39 @@ class TrypGHMM:
         }
 
         has_slap = slas_by_chrom is not None or pas_by_chrom is not None
+        is_soft_stop = bool(self.params.soft_stop_codons)
+        no_hard_stops = len(self.params.stop_codons) == 0
+        seed_stops = BLASTOCRITHIDIA_BOOTSTRAP_STOPS if (is_soft_stop and no_hard_stops) else self.params.stop_codons
+        seed_min_nt = min(min_seed_nt, 360) if (is_soft_stop and no_hard_stops) else min_seed_nt
+
         seeds = self._build_seed_orfs(
             seqs,
             encoded_cache=encoded_cache,
-            min_seed_nt=min_seed_nt,
+            min_seed_nt=seed_min_nt,
             slas_by_chrom=slas_by_chrom,
             pas_by_chrom=pas_by_chrom,
             start_codons=self.params.start_codons,
-            stop_codons=self.params.stop_codons,
+            stop_codons=seed_stops,
         )
         if verbose:
-            print(f"[Iter 0] Seed ORFs: {len(seeds):,} (slapquant={'yes' if has_slap else 'no'})", flush=True)
+            mode_tag = "soft-stop bootstrap" if (is_soft_stop and no_hard_stops) else "standard"
+            print(
+                f"[Iter 0] Seed ORFs: {len(seeds):,} (slapquant={'yes' if has_slap else 'no'}, {mode_tag})",
+                flush=True,
+            )
 
-        # Iteration 0 training: if no slapquant, avoid fitting Kozak/length on longest-ORF seeds!
+        # Iteration 0 training:
+        # - Without slapquant (or during soft-stop bootstrap on truncated fragments), avoid fitting Kozak/length on seeds!
+        # - When bootstrapping all-stop-reassigned genomes (Blastocrithidia) from TGA-delimited seeds,
+        #   impute TGA hexamer counts from TGG so Iteration 1 can read through internal TGA (Trp) codons.
+        bootstrap_impute = (("TGG", "TGA"),) if (is_soft_stop and no_hard_stops) else ()
         self._fit_from_orfs(
             encoded_cache,
             seeds,
             slas_by_chrom=slas_by_chrom,
             pas_by_chrom=pas_by_chrom,
-            fit_kozak_and_length=has_slap,
+            fit_kozak_and_length=(has_slap and not (is_soft_stop and no_hard_stops)),
+            impute_bootstrap_codons=bootstrap_impute,
         )
 
         prev_set: set[tuple[str, int, int, str]] = set(seeds)

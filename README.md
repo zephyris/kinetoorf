@@ -56,11 +56,13 @@ Include experimental SLAS and PAS sites (e.g. from `slapquant`) to resolve start
 kinetoorf genome.fasta --slapquant slapquant.gff3 -o genes.gff3
 ```
 
-Species with non-standard stop codons (for example *Blastocrithidia nonstop*, where only `TGA` is a stop codon):
+*Blastocrithidia* species (e.g. *Blastocrithidia nonstop*, *B. frustrata*), where all three canonical stop codons are reassigned internally (`TAA`/`TAG` → Glu, `TGA` → Trp) and `TAA` acts as a context-dependent soft stop codon at the 3′ end (Kachale et al. 2023, *Nature*):
 
 ```bash
-kinetoorf genome.fasta --stop TGA -o genes.gff3
+kinetoorf genome.fasta --genetic-code blastocrithidia -o genes.gff3 --proteins proteins.faa
 ```
+
+Add `--slapquant slapquant.gff3` when RNA-seq SLAS/PAS data are available to apply a poly(A)-proximal `TAA` bonus alongside start-codon refinement. You can also specify custom hard or soft stop codons directly via `--stop` and `--soft-stop` (e.g. `--stop TGA` for lineages with a single unconditional stop codon).
 
 UNet or Hybrid mode (requires `pip install "kinetoorf[neural]"` and the pretrained checkpoint `kinetoorf_unet_v1.pt` from the [GitHub Releases](https://github.com/zephyris/kinetoorf/releases) page):
 
@@ -98,6 +100,7 @@ result = annotate_genome(
     output_gff="genes.gff3",
     slapquant_gff="slapquant.gff3",  # optional
     mode="ghmm",
+    genetic_code="standard",         # or "blastocrithidia"
     output_proteins="proteins.faa",  # optional
 )
 print(f"Predicted {len(result.predictions)} ORFs in {result.runtime_sec:.1f}s")

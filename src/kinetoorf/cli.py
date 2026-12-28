@@ -22,6 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
             "Examples:\n"
             "  kinetoorf genome.fasta -o genes.gff3\n"
             "  kinetoorf genome.fasta --slapquant slapquant.gff3 -o genes.gff3 --proteins proteins.faa\n"
+            "  kinetoorf genome.fasta --genetic-code blastocrithidia -o genes.gff3 --proteins proteins.faa\n"
             "  kinetoorf genome.fasta --mode hybrid --model best.pt -o genes.gff3\n"
         ),
     )
@@ -47,8 +48,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional output FASTA (.faa) for translated protein sequences.",
     )
     parser.add_argument(
-        "--stop", default="TAA,TAG,TGA",
-        help="Comma-separated stop codons (default: TAA,TAG,TGA; e.g., --stop TGA for Blastocrithidia nonstop).",
+        "--genetic-code", choices=["standard", "blastocrithidia"], default="standard",
+        help=(
+            "Genetic code preset: 'standard' (default, TAA/TAG/TGA hard stops) or 'blastocrithidia' "
+            "(all three stops reassigned internally: TAA/TAG->E, TGA->W; context-dependent TAA soft-stop calling)."
+        ),
+    )
+    parser.add_argument(
+        "--stop", default=None,
+        help="Comma-separated hard stop codons (default: TAA,TAG,TGA for standard; none for blastocrithidia).",
+    )
+    parser.add_argument(
+        "--soft-stop", default=None,
+        help="Comma-separated context-dependent soft stop codons (default: TAA for blastocrithidia; none for standard).",
     )
     parser.add_argument("-q", "--quiet", action="store_true", help="Suppress progress messages.")
     parser.add_argument("-V", "--version", action="version", version=f"kinetoorf {__version__}")
@@ -78,6 +90,8 @@ def main(argv: list[str] | None = None) -> int:
         mode=args.mode,
         model_checkpoint=args.model,
         stop_codons=args.stop,
+        soft_stop_codons=args.soft_stop,
+        genetic_code=args.genetic_code,
         output_proteins=args.proteins,
         verbose=not args.quiet,
     )
