@@ -25,24 +25,47 @@ _CODON_TABLE_STANDARD: dict[str, str] = {
     "GGT": "G", "GGC": "G", "GGA": "G", "GGG": "G",
 }
 
-def translate_cds(cds_dna: str, stop_codons: frozenset[str] | None = None) -> str:
+_CODON_TABLE_BLASTOCRITHIDIA: dict[str, str] = {
+    **_CODON_TABLE_STANDARD,
+    "TAA": "E",
+    "TAG": "E",
+    "TGA": "W",
+}
+
+
+def translate_cds(
+    cds_dna: str,
+    stop_codons: frozenset[str] | None = None,
+    *,
+    genetic_code: str = "standard",
+    soft_stop_codons: frozenset[str] | None = None,
+) -> str:
     """Translate an intronless CDS nucleotide string into a protein sequence (stripping terminal stop).
 
-    Any codon in `stop_codons` (default: TAA, TAG, TGA) is treated as a stop ('*').
-    Standard stop codons excluded from `stop_codons` (reassigned sense codons) are translated as 'X'.
+    In `standard` genetic code:
+      - Any codon in `stop_codons` (default: TAA, TAG, TGA) is translated as '*'.
+      - Standard stop codons excluded from `stop_codons` are translated as 'X'.
+    In `blastocrithidia` genetic code (or when `soft_stop_codons` is specified):
+      - Internal TAA/TAG translate as 'E' and internal TGA translates as 'W' (when genetic_code=='blastocrithidia').
+      - Only a terminal codon in `stop_codons | soft_stop_codons` is stripped as the translation stop.
     """
     stops = STANDARD_STOPS if stop_codons is None else stop_codons
+    soft_stops = frozenset() if soft_stop_codons is None else soft_stop_codons
+    table = _CODON_TABLE_BLASTOCRITHIDIA if genetic_code == "blastocrithidia" else _CODON_TABLE_STANDARD
+
     dna = cds_dna.upper()
+    n_codons = len(dna) // 3
     aa: list[str] = []
-    for i in range(0, len(dna) - 2, 3):
-        cod = dna[i : i + 3]
+    for ci in range(n_codons):
+        cod = dna[ci * 3 : ci * 3 + 3]
+        is_last = ci == n_codons - 1
+        if is_last and (cod in stops or cod in soft_stops):
+            break
         if cod in stops:
             aa.append("*")
         else:
-            res = _CODON_TABLE_STANDARD.get(cod, "X")
+            res = table.get(cod, "X")
             aa.append("X" if res == "*" else res)
-    if aa and aa[-1] == "*":
-        aa.pop()
     return "".join(aa)
 
 
@@ -102,6 +125,9 @@ def write_proteins_fasta(
     out_path: Path,
     id_prefix: str = "KINETOORF",
     stop_codons: frozenset[str] | None = None,
+    *,
+    genetic_code: str = "standard",
+    soft_stop_codons: frozenset[str] | None = None,
 ) -> int:
     """Write translated protein sequences (.faa) matching the GFF3 gene IDs."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -116,7 +142,12 @@ def write_proteins_fasta(
             dna = cseq[p.start : p.end]
             if p.strand == "-":
                 dna = revcomp(dna)
-            prot = translate_cds(dna, stop_codons=stop_codons)
+            prot = translate_cds(
+                dna,
+                stop_codons=stop_codons,
+                genetic_code=genetic_code,
+                soft_stop_codons=soft_stop_codons,
+            )
             gid = f"{id_prefix}_{idx:06d}.1"
             post_tag = f" gene_post={p.gene_posterior:.3f}" if p.gene_posterior is not None else ""
             start_tag = f" start_post={p.start_posterior:.3f}" if p.start_posterior is not None else ""

@@ -10,7 +10,14 @@ from typing import Literal
 
 import numpy as np
 
-from kinetoorf.decoder.viterbi import STANDARD_STOPS, DecoderParams, PredictedORF, SiteTrack, decode_contig_viterbi
+from kinetoorf.decoder.viterbi import (
+    BLASTOCRITHIDIA_SOFT_STOPS,
+    STANDARD_STOPS,
+    DecoderParams,
+    PredictedORF,
+    SiteTrack,
+    decode_contig_viterbi,
+)
 from kinetoorf.ghmm import TrypGHMM
 from kinetoorf.ghmm.model import encode_dna, revcomp_encoded
 from kinetoorf.io.fasta import read_fasta
@@ -33,6 +40,7 @@ class AnnotationResult:
     runtime_sec: float
     output_gff: Path | None = None
     output_proteins: Path | None = None
+    genetic_code: str = "standard"
 
 
 def _build_slapquant_tracks(
@@ -64,7 +72,11 @@ def _build_slapquant_tracks(
     return slas_t, pas_t
 
 
-def parse_stop_codons(stop_codons: str | Iterable[str] | None) -> frozenset[str]:
+def parse_stop_codons(
+    stop_codons: str | Iterable[str] | None,
+    *,
+    allow_empty: bool = False,
+) -> frozenset[str]:
     """Parse a comma-separated string or iterable of 3-nt stop codons (accepts U or T)."""
     if stop_codons is None:
         return STANDARD_STOPS
@@ -73,6 +85,8 @@ def parse_stop_codons(stop_codons: str | Iterable[str] | None) -> frozenset[str]
     else:
         raw = [str(tok).strip() for tok in stop_codons if str(tok).strip()]
     if not raw:
+        if allow_empty:
+            return frozenset()
         raise ValueError("stop_codons must specify at least one 3-nucleotide codon (e.g., 'TAA,TAG,TGA' or 'TGA').")
     cleaned: set[str] = set()
     for c in raw:
@@ -91,6 +105,8 @@ def annotate_genome(
     mode: Literal["ghmm", "neural", "hybrid"] = "ghmm",
     model_checkpoint: str | Path | None = None,
     stop_codons: str | Iterable[str] | None = None,
+    soft_stop_codons: str | Iterable[str] | None = None,
+    genetic_code: Literal["standard", "blastocrithidia"] = "standard",
     output_proteins: str | Path | None = None,
     id_prefix: str = "KINETOORF",
     verbose: bool = True,
@@ -112,11 +128,21 @@ def annotate_genome(
     model_checkpoint : path, optional
         Path to trained UNet `.pt` checkpoint (required for `"neural"` / `"hybrid"`).
     stop_codons : str or iterable of str, optional
-        Canonical stop codons (default: `TAA,TAG,TGA`; e.g., `"TGA"` for *Blastocrithidia nonstop*).
+        Hard stop codons (default: `TAA,TAG,TGA` for `"standard"`, empty for `"blastocrithidia"`).
+    soft_stop_codons : str or iterable of str, optional
+        Context-dependent soft stop codons allowed internally and terminating at the 3' coding/UTR
+        boundary (default: `"TAA"` when `genetic_code="blastocrithidia"`, empty otherwise).
+    genetic_code : {"standard", "blastocrithidia"}
+        - `"standard"` (default): Standard eukaryotic nuclear genetic code (`TAA,TAG,TGA` hard stops).
+        - `"blastocrithidia"`: All-3-stop-reassigned code (`TAA,TAG->E`, `TGA->W` internally) with
+          context-dependent `TAA` soft-stop read-through calling (Kachale et al. 2023).
     output_proteins : path, optional
         Optional FASTA path to write translated protein sequences (`.faa`).
     """
     t0 = time.perf_counter()
+    if genetic_code not in ("standard", "blastocrithidia"):
+        raise ValueError(f"Unsupported genetic_code '{genetic_code}'. Choose 'standard' or 'blastocrithidia'.")
+
     fasta_p = Path(fasta)
     seqs = read_fasta(fasta_p)
     if not seqs:
@@ -126,8 +152,27 @@ def annotate_genome(
     gc_bp = sum(s.count("G") + s.count("C") for s in seqs.values())
     acgt_bp = sum(s.count("A") + s.count("C") + s.count("G") + s.count("T") for s in seqs.values())
     gc_pct = round(100.0 * gc_bp / max(acgt_bp, 1), 2)
-    stops = parse_stop_codons(stop_codons)
-    stops_lbl = ",".join(sorted(stops))
+
+    if genetic_code == "blastocrithidia":
+        soft_stops = (
+            BLASTOCRITHIDIA_SOFT_STOPS
+            if soft_stop_codons is None
+            else parse_stop_codons(soft_stop_codons, allow_empty=False)
+        )
+        stops = frozenset() if stop_codons is None else parse_stop_codons(stop_codons, allow_empty=True)
+    else:
+        soft_stops = (
+            frozenset()
+            if soft_stop_codons is None
+            else parse_stop_codons(soft_stop_codons, allow_empty=True)
+        )
+        stops = parse_stop_codons(stop_codons, allow_empty=bool(soft_stops))
+
+    if not stops and not soft_stops:
+        raise ValueError("At least one hard stop codon or soft stop codon must be specified.")
+
+    stops_lbl = ",".join(sorted(stops)) if stops else "none"
+    soft_lbl = ",".join(sorted(soft_stops)) if soft_stops else "none"
 
     slas_t: dict[str, tuple[SiteTrack, SiteTrack]] | None = None
     pas_t: dict[str, tuple[SiteTrack, SiteTrack]] | None = None
@@ -136,9 +181,11 @@ def annotate_genome(
         slas_t, pas_t = _build_slapquant_tracks(Path(slapquant_gff))
 
     if verbose:
+        soft_tag = f" | soft_stops={soft_lbl}" if soft_stops else ""
+        gc_tag = f" | code={genetic_code}" if genetic_code != "standard" else ""
         print(
             f"[kinetoorf] Loaded {len(seqs):,} contigs ({total_bp/1e6:.2f} Mb, {gc_pct:.1f}% GC) | "
-            f"mode={mode} | slapquant={'yes' if has_sq else 'no'} | stops={stops_lbl}",
+            f"mode={mode}{gc_tag} | slapquant={'yes' if has_sq else 'no'} | stops={stops_lbl}{soft_tag}",
             flush=True,
         )
 
@@ -152,6 +199,7 @@ def annotate_genome(
             beta_skip_atg_after_slas=10.0 if has_sq else 0.0,
             compute_posteriors=False,
             stop_codons=stops,
+            soft_stop_codons=soft_stops,
         )
         ghmm = TrypGHMM(decoder_params=params, markov_order=5, learn_ptu_switch=True)
         ghmm.fit_iterative(
@@ -202,6 +250,7 @@ def annotate_genome(
                 w_utr3=0.5 if has_sq else 0.0,
                 beta_skip_atg_after_slas=10.0 if has_sq else 0.0,
                 stop_codons=stops,
+                soft_stop_codons=soft_stops,
             )
             ghmm = TrypGHMM(decoder_params=ghmm_params, markov_order=5, learn_ptu_switch=True)
             ghmm.fit_iterative(
@@ -228,6 +277,7 @@ def annotate_genome(
                 compute_posteriors=True,
                 posterior_temp=0.35 if has_sq else 0.50,
                 stop_codons=stops,
+                soft_stop_codons=soft_stops,
             )
             source = "kinetoorf_neural"
         else:
@@ -245,6 +295,7 @@ def annotate_genome(
                 compute_posteriors=True,
                 posterior_temp=0.35 if has_sq else 0.50,
                 stop_codons=stops,
+                soft_stop_codons=soft_stops,
             )
             source = "kinetoorf_hybrid"
 
@@ -295,7 +346,15 @@ def annotate_genome(
 
     out_prot_p = Path(output_proteins) if output_proteins is not None else None
     if out_prot_p is not None:
-        write_proteins_fasta(preds, seqs, out_prot_p, id_prefix=id_prefix, stop_codons=stops)
+        write_proteins_fasta(
+            preds,
+            seqs,
+            out_prot_p,
+            id_prefix=id_prefix,
+            stop_codons=stops,
+            genetic_code=genetic_code,
+            soft_stop_codons=soft_stops,
+        )
 
     dt = time.perf_counter() - t0
     if verbose:
@@ -323,4 +382,5 @@ def annotate_genome(
         runtime_sec=round(dt, 2),
         output_gff=out_gff_p,
         output_proteins=out_prot_p,
+        genetic_code=genetic_code,
     )

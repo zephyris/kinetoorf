@@ -32,6 +32,8 @@ except Exception:  # pragma: no cover
 
 STANDARD_STARTS = frozenset({"ATG"})
 STANDARD_STOPS = frozenset({"TAA", "TAG", "TGA"})
+BLASTOCRITHIDIA_SOFT_STOPS = frozenset({"TAA"})
+BLASTOCRITHIDIA_BOOTSTRAP_STOPS = frozenset({"TGA"})
 
 _COMP = str.maketrans("ACGTNacgtn", "TGCANtgcan")
 
@@ -146,6 +148,17 @@ class DecoderParams:
     posterior_temp: float = 1.0  # temperature multiplier tau for Forward-Backward log-scores
     start_codons: frozenset[str] = field(default_factory=lambda: STANDARD_STARTS)
     stop_codons: frozenset[str] = field(default_factory=lambda: STANDARD_STOPS)
+    # Soft-stop (context-dependent termination) options for lineages like Blastocrithidia
+    # where TAA/TAG/TGA are reassigned as sense codons internally and TAA terminates at the 3' end.
+    soft_stop_codons: frozenset[str] = field(default_factory=frozenset)
+    soft_stop_max_valley_drop: float = 28.0
+    soft_stop_peak_window_nt: int = 45
+    soft_stop_peak_tol: float = 6.0
+    soft_stop_down_window_nt: int = 150
+    soft_stop_min_drop: float = 3.0
+    soft_stop_pas_window_nt: int = 120
+    soft_stop_pas_bonus: float = 6.0
+    soft_stop_top_k_starts: int = 8
 
 
 @dataclass(slots=True)
@@ -242,6 +255,365 @@ def enumerate_candidate_orfs_arrays(
             s_ok = s_all[len_ok]
             e_ok = e_all[len_ok]
             p_ok = prev_s[len_ok]
+            if strand_idx == 0:
+                all_s.append(s_ok)
+                all_e.append(e_ok)
+                all_prev.append(p_ok)
+            else:
+                all_s.append((n - e_ok).astype(np.int32))
+                all_e.append((n - s_ok).astype(np.int32))
+                all_prev.append(np.where(p_ok >= 0, n - p_ok, -1).astype(np.int32))
+            all_st.append(np.full(len(s_ok), strand_idx, dtype=np.uint8))
+
+    if not all_s:
+        return (
+            np.empty(0, dtype=np.int32),
+            np.empty(0, dtype=np.int32),
+            np.empty(0, dtype=np.uint8),
+            np.empty(0, dtype=np.int32),
+        )
+    return (
+        np.concatenate(all_s),
+        np.concatenate(all_e),
+        np.concatenate(all_st),
+        np.concatenate(all_prev),
+    )
+
+
+@njit(cache=True)
+def _enumerate_soft_stop_frame_numba(
+    st_pos: np.ndarray,
+    soft_pos: np.ndarray,
+    hard_pos: np.ndarray,
+    pref: np.ndarray,
+    tis_1d: np.ndarray,
+    pas_pos: np.ndarray,
+    slas_pos: np.ndarray,
+    n: int,
+    min_orf_nt: int,
+    max_orf_nt: int,
+    w_tis: float,
+    max_valley_drop: float,
+    peak_window: int,
+    peak_tol: float,
+    down_window: int,
+    min_drop: float,
+    pas_window: int,
+    top_k_starts: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Linear-time per-frame candidate enumeration for context-dependent soft stop codons.
+
+    Operates in 5'->3' transcription coordinates on a single (strand, frame) slice.
+    Returns (starts, ends, prev_up_starts) where ends = soft_stop_pos + 3.
+    """
+    n_st = len(st_pos)
+    n_sp = len(soft_pos)
+    n_hp = len(hard_pos)
+    n_pas = len(pas_pos)
+    n_slas = len(slas_pos)
+    if n_st == 0 or n_sp == 0:
+        return (
+            np.empty(0, dtype=np.int32),
+            np.empty(0, dtype=np.int32),
+            np.empty(0, dtype=np.int32),
+        )
+
+    # First pass: select biologically plausible 3' soft-stop positions
+    kept_sp = np.empty(n_sp, dtype=np.int32)
+    n_kept = 0
+    pas_ptr = 0
+    for i in range(n_sp):
+        t = int(soft_pos[i])
+        e = t + 3
+        if e < min_orf_nt or e > n:
+            continue
+
+        # Check whether a PAS site lies within [0, pas_window] nt downstream of e - 1
+        near_pas = False
+        if n_pas > 0:
+            while pas_ptr < n_pas and pas_pos[pas_ptr] < e - 1:
+                pas_ptr += 1
+            if pas_ptr < n_pas and pas_pos[pas_ptr] - (e - 1) <= pas_window:
+                near_pas = True
+
+        if not near_pas:
+            pe = pref[e]
+            lo_pk = e - peak_window
+            if lo_pk < 0:
+                lo_pk = 0
+            hi_pk = e + peak_window
+            if hi_pk > n:
+                hi_pk = n
+            max_loc = pe
+            for x in range(lo_pk, hi_pk + 1):
+                if pref[x] > max_loc:
+                    max_loc = pref[x]
+            if max_loc - pe > peak_tol:
+                continue
+
+            if n - e > 60:
+                hi_dn = e + down_window
+                if hi_dn > n:
+                    hi_dn = n
+                min_dn = pe
+                for x in range(e + 1, hi_dn + 1):
+                    if pref[x] < min_dn:
+                        min_dn = pref[x]
+                if pe - min_dn < min_drop:
+                    continue
+
+        kept_sp[n_kept] = t
+        n_kept += 1
+
+    if n_kept == 0:
+        return (
+            np.empty(0, dtype=np.int32),
+            np.empty(0, dtype=np.int32),
+            np.empty(0, dtype=np.int32),
+        )
+
+    max_out = n_kept * (top_k_starts + 2)
+    out_s = np.empty(max_out, dtype=np.int32)
+    out_e = np.empty(max_out, dtype=np.int32)
+    out_p = np.empty(max_out, dtype=np.int32)
+    cnt = 0
+
+    tk_idx = np.empty(top_k_starts, dtype=np.int32)
+    tk_sc = np.empty(top_k_starts, dtype=np.float64)
+
+    for ki in range(n_kept):
+        t = int(kept_sp[ki])
+        e = t + 3
+        pe = pref[e]
+
+        barrier = e - max_orf_nt
+        if barrier < 0:
+            barrier = 0
+        if n_hp > 0:
+            lo = 0
+            hi = n_hp
+            while lo < hi:
+                mid = (lo + hi) >> 1
+                if hard_pos[mid] < t:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            if lo > 0:
+                hb = int(hard_pos[lo - 1]) + 3
+                if hb > barrier:
+                    barrier = hb
+
+        max_s = e - min_orf_nt
+        lo = 0
+        hi = n_st
+        while lo < hi:
+            mid = (lo + hi) >> 1
+            if st_pos[mid] <= max_s:
+                lo = mid + 1
+            else:
+                hi = mid
+        a_hi = lo - 1
+        if a_hi < 0 or st_pos[a_hi] < barrier:
+            continue
+
+        min_suf = pe
+        cur_x = e
+        n_tk = 0
+        min_tk_pos = 0
+        min_tk_val = 1e300
+
+        a_lo = a_hi + 1
+        for ai in range(a_hi, -1, -1):
+            s = int(st_pos[ai])
+            if s < barrier:
+                break
+            valley_hit = False
+            while cur_x > s:
+                cur_x -= 1
+                v = pref[cur_x]
+                if v < min_suf:
+                    min_suf = v
+                elif v - min_suf > max_valley_drop:
+                    valley_hit = True
+                    break
+            if valley_hit:
+                break
+            a_lo = ai
+            sc = (pe - pref[s]) + w_tis * float(tis_1d[s])
+            if sc <= 0.0:
+                continue
+            if n_tk < top_k_starts:
+                tk_idx[n_tk] = ai
+                tk_sc[n_tk] = sc
+                if sc < min_tk_val:
+                    min_tk_val = sc
+                    min_tk_pos = n_tk
+                n_tk += 1
+            elif sc > min_tk_val:
+                tk_idx[min_tk_pos] = ai
+                tk_sc[min_tk_pos] = sc
+                min_tk_val = tk_sc[0]
+                min_tk_pos = 0
+                for q in range(1, n_tk):
+                    if tk_sc[q] < min_tk_val:
+                        min_tk_val = tk_sc[q]
+                        min_tk_pos = q
+
+        if n_tk == 0:
+            continue
+
+        extra_ai = -1
+        if n_slas > 0 and a_lo <= a_hi:
+            best_q = 0
+            for q in range(1, n_tk):
+                if tk_sc[q] > tk_sc[best_q]:
+                    best_q = q
+            best_s = int(st_pos[tk_idx[best_q]])
+            lo_s = 0
+            hi_s = n_slas
+            while lo_s < hi_s:
+                mid = (lo_s + hi_s) >> 1
+                if slas_pos[mid] <= best_s:
+                    lo_s = mid + 1
+                else:
+                    hi_s = mid
+            if lo_s > 0:
+                sp = int(slas_pos[lo_s - 1])
+                if best_s - sp <= 1500:
+                    lo_a = a_lo
+                    hi_a = a_hi + 1
+                    while lo_a < hi_a:
+                        mid = (lo_a + hi_a) >> 1
+                        if st_pos[mid] < sp:
+                            lo_a = mid + 1
+                        else:
+                            hi_a = mid
+                    if lo_a <= a_hi:
+                        already = False
+                        for q in range(n_tk):
+                            if tk_idx[q] == lo_a:
+                                already = True
+                                break
+                        if not already:
+                            extra_ai = lo_a
+
+        for q in range(n_tk):
+            ai = int(tk_idx[q])
+            out_s[cnt] = st_pos[ai]
+            out_e[cnt] = e
+            out_p[cnt] = st_pos[ai - 1] if (ai > a_lo and ai > 0) else -1
+            cnt += 1
+        if extra_ai >= 0:
+            out_s[cnt] = st_pos[extra_ai]
+            out_e[cnt] = e
+            out_p[cnt] = st_pos[extra_ai - 1] if (extra_ai > a_lo and extra_ai > 0) else -1
+            cnt += 1
+
+    return out_s[:cnt], out_e[:cnt], out_p[:cnt]
+
+
+def enumerate_soft_stop_orfs_arrays(
+    arr_p: np.ndarray,
+    coding_llr: np.ndarray,
+    arr_m: np.ndarray | None = None,
+    tis_scores: np.ndarray | None = None,
+    slas_plus: SiteTrack | None = None,
+    slas_minus: SiteTrack | None = None,
+    pas_plus: SiteTrack | None = None,
+    pas_minus: SiteTrack | None = None,
+    params: DecoderParams | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Enumerate candidate read-through ORFs ending at context-dependent soft stop codons."""
+    if params is None:
+        params = DecoderParams(stop_codons=frozenset(), soft_stop_codons=BLASTOCRITHIDIA_SOFT_STOPS)
+    n = len(arr_p)
+    if n < params.min_orf_nt or not params.soft_stop_codons:
+        return (
+            np.empty(0, dtype=np.int32),
+            np.empty(0, dtype=np.int32),
+            np.empty(0, dtype=np.uint8),
+            np.empty(0, dtype=np.int32),
+        )
+    if arr_m is None:
+        arr_m = _RC_LUT[arr_p[::-1]]
+
+    start_lut = _build_codon_lut(params.start_codons)
+    soft_lut = _build_codon_lut(params.soft_stop_codons)
+    hard_lut = _build_codon_lut(params.stop_codons)
+    has_hard = len(params.stop_codons) > 0
+
+    empty_i32 = np.empty(0, dtype=np.int32)
+    zero_tis = np.zeros(n, dtype=np.float32)
+
+    all_s: list[np.ndarray] = []
+    all_e: list[np.ndarray] = []
+    all_st: list[np.ndarray] = []
+    all_prev: list[np.ndarray] = []
+
+    for strand_idx, arr in ((0, arr_p), (1, arr_m)):
+        a0, a1, a2 = arr[:-2], arr[1:-1], arr[2:]
+        valid = (a0 < 4) & (a1 < 4) & (a2 < 4)
+        cidx = np.where(
+            valid,
+            (a0.astype(np.int32) << 4) | (a1.astype(np.int32) << 2) | a2.astype(np.int32),
+            0,
+        )
+        is_start = valid & start_lut[cidx]
+        is_soft = valid & soft_lut[cidx]
+        is_hard = (valid & hard_lut[cidx]) if has_hard else np.zeros(len(cidx), dtype=np.bool_)
+
+        if strand_idx == 0:
+            tis_1d = tis_scores[0].astype(np.float32, copy=False) if tis_scores is not None else zero_tis
+            pas_1d = pas_plus.positions if (pas_plus is not None and len(pas_plus.positions) > 0) else empty_i32
+            slas_1d = slas_plus.positions if (slas_plus is not None and len(slas_plus.positions) > 0) else empty_i32
+        else:
+            tis_1d = tis_scores[1, ::-1].astype(np.float32, copy=True) if tis_scores is not None else zero_tis
+            if pas_minus is not None and len(pas_minus.positions) > 0:
+                pas_1d = ((n - 1) - pas_minus.positions[::-1]).astype(np.int32)
+            else:
+                pas_1d = empty_i32
+            if slas_minus is not None and len(slas_minus.positions) > 0:
+                slas_1d = ((n - 1) - slas_minus.positions[::-1]).astype(np.int32)
+            else:
+                slas_1d = empty_i32
+
+        for frame in range(3):
+            st_pos = (np.flatnonzero(is_start[frame::3]) * 3 + frame).astype(np.int32)
+            sp_pos = (np.flatnonzero(is_soft[frame::3]) * 3 + frame).astype(np.int32)
+            if len(st_pos) == 0 or len(sp_pos) == 0:
+                continue
+            hp_pos = (
+                (np.flatnonzero(is_hard[frame::3]) * 3 + frame).astype(np.int32) if has_hard else empty_i32
+            )
+
+            pref = np.zeros(n + 1, dtype=np.float64)
+            if strand_idx == 0:
+                np.cumsum(coding_llr[0, frame], out=pref[1:])
+            else:
+                np.cumsum(coding_llr[1, frame, ::-1], out=pref[1:])
+
+            s_ok, e_ok, p_ok = _enumerate_soft_stop_frame_numba(
+                st_pos,
+                sp_pos,
+                hp_pos,
+                pref,
+                tis_1d,
+                pas_1d,
+                slas_1d,
+                n,
+                params.min_orf_nt,
+                params.max_orf_nt,
+                params.w_tis,
+                params.soft_stop_max_valley_drop,
+                params.soft_stop_peak_window_nt,
+                params.soft_stop_peak_tol,
+                params.soft_stop_down_window_nt,
+                params.soft_stop_min_drop,
+                params.soft_stop_pas_window_nt,
+                params.soft_stop_top_k_starts,
+            )
+            if len(s_ok) == 0:
+                continue
             if strand_idx == 0:
                 all_s.append(s_ok)
                 all_e.append(e_ok)
@@ -561,14 +933,27 @@ def decode_contig_viterbi(
     if arr_m is None:
         arr_m = _RC_LUT[arr_p[::-1]]
 
-    starts, ends, strands, prev_up = enumerate_candidate_orfs_arrays(
-        arr_p,
-        arr_m=arr_m,
-        min_orf_nt=params.min_orf_nt,
-        max_orf_nt=params.max_orf_nt,
-        start_codons=params.start_codons,
-        stop_codons=params.stop_codons,
-    )
+    if params.soft_stop_codons:
+        starts, ends, strands, prev_up = enumerate_soft_stop_orfs_arrays(
+            arr_p,
+            coding_llr,
+            arr_m=arr_m,
+            tis_scores=tis_scores,
+            slas_plus=slas_plus,
+            slas_minus=slas_minus,
+            pas_plus=pas_plus,
+            pas_minus=pas_minus,
+            params=params,
+        )
+    else:
+        starts, ends, strands, prev_up = enumerate_candidate_orfs_arrays(
+            arr_p,
+            arr_m=arr_m,
+            min_orf_nt=params.min_orf_nt,
+            max_orf_nt=params.max_orf_nt,
+            start_codons=params.start_codons,
+            stop_codons=params.stop_codons,
+        )
     m_all = len(starts)
     if m_all == 0:
         return []
@@ -681,7 +1066,7 @@ def decode_contig_viterbi(
                 i1 = np.searchsorted(p_pos, hi, side="left")
                 ev_s -= params.alpha_internal_pas * (p_cs[i1] - p_cs[i0])
 
-            if params.w_utr3 > 0.0:
+            if params.w_utr3 > 0.0 or (params.soft_stop_codons and params.soft_stop_pas_bonus > 0.0):
                 if s == 0:
                     idx_l = np.searchsorted(p_pos, sb - 1, side="left")
                     ok = idx_l < len(p_pos)
@@ -694,12 +1079,18 @@ def decode_contig_viterbi(
                             d_ok = dist[in_rng]
                             near_pas[np.flatnonzero(mask)[ok_idx]] = p_pos[l_idx]
                             w_u = np.minimum(pt_tr.weights[l_idx], 5.0) / 5.0
-                            lp = (
-                                _eval_curve_array(utr3_logp_fn, d_ok)
-                                if utr3_logp_fn is not None
-                                else (-d_ok.astype(np.float64) / 500.0)
-                            )
-                            ev_s[ok_idx] += params.w_utr3 * w_u * lp
+                            if params.w_utr3 > 0.0:
+                                lp = (
+                                    _eval_curve_array(utr3_logp_fn, d_ok)
+                                    if utr3_logp_fn is not None
+                                    else (-d_ok.astype(np.float64) / 500.0)
+                                )
+                                ev_s[ok_idx] += params.w_utr3 * w_u * lp
+                            if params.soft_stop_codons and params.soft_stop_pas_bonus > 0.0:
+                                prox = (d_ok >= 3) & (d_ok <= 75)
+                                if np.any(prox):
+                                    p_bonus = np.maximum(0.0, 1.0 - np.abs(d_ok.astype(np.float64) - 30.0) / 50.0)
+                                    ev_s[ok_idx] += np.where(prox, params.soft_stop_pas_bonus * w_u * p_bonus, 0.0)
                 else:
                     idx_r = np.searchsorted(p_pos, sa, side="right") - 1
                     ok = idx_r >= 0
@@ -712,12 +1103,18 @@ def decode_contig_viterbi(
                             d_ok = dist[in_rng]
                             near_pas[np.flatnonzero(mask)[ok_idx]] = p_pos[r_idx]
                             w_u = np.minimum(pt_tr.weights[r_idx], 5.0) / 5.0
-                            lp = (
-                                _eval_curve_array(utr3_logp_fn, d_ok)
-                                if utr3_logp_fn is not None
-                                else (-d_ok.astype(np.float64) / 500.0)
-                            )
-                            ev_s[ok_idx] += params.w_utr3 * w_u * lp
+                            if params.w_utr3 > 0.0:
+                                lp = (
+                                    _eval_curve_array(utr3_logp_fn, d_ok)
+                                    if utr3_logp_fn is not None
+                                    else (-d_ok.astype(np.float64) / 500.0)
+                                )
+                                ev_s[ok_idx] += params.w_utr3 * w_u * lp
+                            if params.soft_stop_codons and params.soft_stop_pas_bonus > 0.0:
+                                prox = (d_ok >= 3) & (d_ok <= 75)
+                                if np.any(prox):
+                                    p_bonus = np.maximum(0.0, 1.0 - np.abs(d_ok.astype(np.float64) - 30.0) / 50.0)
+                                    ev_s[ok_idx] += np.where(prox, params.soft_stop_pas_bonus * w_u * p_bonus, 0.0)
 
         ev_scores[mask] = ev_s
 
@@ -786,7 +1183,23 @@ def decode_contig_viterbi(
             else:
                 sibs_sorted = sorted(sibs, key=lambda idx: -int(e_np[idx]))
             total_p = sum(float(cand_post[idx]) for idx in sibs_sorted)
-            gene_p = min(1.0, total_p)
+            if params.soft_stop_codons:
+                # In soft-stop mode, competing nearby 3' soft stops (e.g., adjacent TAAs) split
+                # marginal posterior mass across distinct stop_c coordinates; aggregate over all
+                # same-strand candidates substantially overlapping (>=50%) the chosen ORF.
+                cs_i = int(s_np[i_raw])
+                ce_i = int(e_np[i_raw])
+                clen_i = max(ce_i - cs_i, 1)
+                locus_p = 0.0
+                for ci in range(len(s_np)):
+                    if int(st_np[ci]) != st_i:
+                        continue
+                    ov = min(ce_i, int(e_np[ci])) - max(cs_i, int(s_np[ci]))
+                    if ov >= 0.5 * clen_i:
+                        locus_p += float(cand_post[ci])
+                gene_p = min(1.0, max(total_p, locus_p))
+            else:
+                gene_p = min(1.0, total_p)
             cum = 0.0
             for idx in sibs_sorted:
                 p_cond = (float(cand_post[idx]) / total_p) if total_p > 1e-12 else (1.0 if idx == i_raw else 0.0)
